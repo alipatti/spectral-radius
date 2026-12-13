@@ -1,5 +1,5 @@
 #import "@ali/template:0.3.0" as ali
-#import ali: cov, iid
+#import ali: cov, iid, inner, var
 #show: ali.paper
 #set document(title: [Latent Opinion Covariance], author: "Alistair Pattison", date: datetime.today())
 // footnotes flag open issues. this rule must come before any page content
@@ -45,8 +45,13 @@ The object of interest is the path of latent covariances $Sigma_1, ..., Sigma_T$
 = Estimands
 
 The full object $Sigma_t$ is too high-dimensional to be the headline estimand, so I focus on its Frobenius norm $norm(Sigma_t)$.
-This is (1) a convenient summary measure of "size" and (2) has some appealing properties that I exploit below.
 #footnote[This relies on the binary scales, so we better believe them!]
+This is (1) a convenient summary measure of "size", (2) has some appealing properties that I exploit below, and (3) has a direct interpretation as the spread of similarity between two random respondents:
+$
+  norm(Sigma_t)^2 & = var(inner(z_(t i) - mu_t, z_(t i') - mu_t)). \
+                  // & = EE(inner(z_(t i) - mu_t, z_(t i') - mu_t)^2).
+$
+This spread is large when two random respondents tend to be allies or opponents and small when they tend to be unrelated.
 
 == Concentration Versus Scale
 
