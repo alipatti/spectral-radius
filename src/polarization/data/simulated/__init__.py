@@ -18,7 +18,7 @@ class SimulationConfig:
     respondents_per_year: int | tuple[int, ...] = 2000
     delta_bar: float = 0.0
     omega: float = 0.05
-    eta: float = 1.0
+    psi: float = 0.05
     seed: int = 0
     missing_rate: float = 0.0
     clustered: bool = False
@@ -36,7 +36,7 @@ class SimulationConfig:
         if not 0 <= self.missing_rate <= 1:
             raise ValueError("Missing Rate Must Be Between Zero and One")
 
-        if self.omega < 0 or self.eta < 0:
+        if self.omega < 0 or self.psi < 0:
             raise ValueError("Walk Dispersions Must Be Nonnegative")
 
     @property
@@ -60,7 +60,7 @@ class Truth:
     delta: FloatArray
     delta_bar: float
     omega: float
-    eta: float
+    psi: float
 
 
 def draw_parameters(config: SimulationConfig) -> Truth:
@@ -84,9 +84,7 @@ def draw_parameters(config: SimulationConfig) -> Truth:
             h = config.years[t] - config.years[t - 1]
             loadings += rng.normal(0, 0.04 * np.sqrt(h), size=loadings.shape)
             mu[t] = mu[t - 1] + rng.normal(0, 0.07 * np.sqrt(h), size=q)
-            delta[t - 1] = rng.normal(
-                config.delta_bar, config.omega * np.sqrt(config.eta / h)
-            )
+            delta[t - 1] = rng.normal(config.delta_bar, config.psi / np.sqrt(h))
             innovation = np.linalg.cholesky(R[t - 1] ** 2) @ rng.standard_normal(q)
             s[t] = s[t - 1] + h * delta[t - 1] + np.sqrt(h) * config.omega * innovation
 
@@ -105,7 +103,7 @@ def draw_parameters(config: SimulationConfig) -> Truth:
         delta=delta,
         delta_bar=config.delta_bar,
         omega=config.omega,
-        eta=config.eta,
+        psi=config.psi,
     )
 
 
@@ -113,6 +111,18 @@ def simulate(config: SimulationConfig) -> tuple[Survey, Truth]:
     """Draw Independent Cross-Sections From the Ordered Probit Model."""
     truth = draw_parameters(config)
     rng = np.random.default_rng(np.random.SeedSequence(config.seed).spawn(2)[1])
+    return simulate_responses(truth, config, rng), truth
+
+
+def simulate_responses(
+    truth: Truth, config: SimulationConfig, rng: np.random.Generator
+) -> Survey:
+    """Draw a Survey From Fixed Parameters Using the Configured Sampling Design."""
+    if config.years != truth.years or config.items != {
+        item: len(truth.tau[item]) + 1 for item in truth.items
+    }:
+        raise ValueError("Simulation Years and Items Must Match the Truth")
+
     respondents = []
     responses = []
     q = len(truth.items)
@@ -171,4 +181,4 @@ def simulate(config: SimulationConfig) -> tuple[Survey, Truth]:
             people.select("year", "respondent_id", "weight", "stratum", "psu", "form")
         )
 
-    return Survey(pl.concat(respondents), items, pl.concat(responses)), truth
+    return Survey(pl.concat(respondents), items, pl.concat(responses))

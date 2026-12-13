@@ -1,4 +1,5 @@
 import dataframely as dy
+import numpy as np
 import polars as pl
 
 from polarization.data.survey import Survey
@@ -53,14 +54,42 @@ def pairwise_margins(survey: Survey) -> pl.DataFrame:
     keys = ["year", "item_a", "item_b", "response_a", "response_b"]
     results = []
 
-    for year in _weighted_responses(survey).sort("year").partition_by("year"):
-        left = year.lazy().rename({"item": "item_a", "response": "response_a"})
-        right = year.lazy().select(
-            "respondent_id", item_b="item", response_b="response"
+    for year in _weighted_responses(survey).partition_by("year"):
+        cells = year.select("item", "response").unique().sort("item", "response")
+        columns = (
+            year.select("item", "response")
+            .join(
+                cells.with_row_index("column"),
+                on=["item", "response"],
+                validate="m:1",
+                maintain_order="left",
+            )["column"]
+            .to_numpy()
         )
-        pairs = left.join(right, on="respondent_id", validate="m:m").filter(
-            pl.col("item_a") < pl.col("item_b")
+        people, first, rows = np.unique(
+            year["respondent_id"].to_numpy(), return_index=True, return_inverse=True
         )
-        results.append(_counts(pairs, keys))
+        weights = year["weight"].to_numpy()[first]
+        indicators = np.zeros((len(people), cells.height))
+        indicators[rows, columns] = 1
+        counts = indicators.T @ indicators
+        weighted = indicators.T @ (weights[:, None] * indicators)
 
-    return pl.concat(results) if results else PairwiseMargins.create_empty()
+        # different categories of the same item never co-occur.
+        a, b = np.nonzero(np.triu(counts, k=1))
+        results.append(
+            pl.DataFrame(
+                {
+                    "item_a": cells["item"].gather(a),
+                    "item_b": cells["item"].gather(b),
+                    "response_a": cells["response"].gather(a),
+                    "response_b": cells["response"].gather(b),
+                    "n": counts[a, b].astype(np.int64),
+                    "weight": weighted[a, b],
+                }
+            )
+            .with_columns(year=pl.lit(year["year"][0], pl.Int64))
+            .select(*keys, "n", "weight")
+        )
+
+    return pl.concat(results).sort(keys) if results else PairwiseMargins.create_empty()

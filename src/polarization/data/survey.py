@@ -80,9 +80,13 @@ class Survey:
         if invalid:
             raise ValueError("Response Exceeds Category Count")
 
-    def balanced(self, start_year: int) -> Self:
-        """Keep Items Fielded in Every Survey Year From the Start Year."""
+    def balanced(self, start_year: int, end_year: int | None = None) -> Self:
+        """Keep Items Fielded in Every Survey Year in the Inclusive Window."""
         window = pl.col("year") >= start_year
+
+        if end_year is not None:
+            window &= pl.col("year") <= end_year
+
         respondents = self.respondents.filter(window)
         items = self.items.filter(window)
         years = pl.concat([respondents["year"].unique(), items["year"].unique()])

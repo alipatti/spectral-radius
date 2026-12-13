@@ -1,9 +1,16 @@
+from collections.abc import Generator
+from contextlib import contextmanager
+from io import BytesIO
 from pathlib import Path
+from zipfile import BadZipFile, ZipFile
 
+import httpx
 import polars as pl
+import polars_readstat as prs
 import pytest
 
 from polarization.data.gss import load_gss, recode_gss
+from polarization.data.gss.items import CODES
 
 
 @pytest.fixture
@@ -46,6 +53,77 @@ def test_weight_fallback(raw: pl.DataFrame) -> None:
     assert recode_gss(raw).respondents["weight"].to_list() == [1.0, 2.0, 4.0]
 
 
+def test_instrument_versions(raw: pl.DataFrame) -> None:
+    """Distinguish Two Forms on One Ballot and Keep Known Components."""
+    survey = recode_gss(
+        raw.with_columns(
+            ballot=pl.Series(["A", "A", None]), form=pl.Series(["X", "Y", "X"])
+        )
+    )
+    assert survey.respondents["form"].to_list() == [
+        "ballot=A|form=X",
+        "ballot=A|form=Y",
+        "form=X",
+    ]
+
+
+@pytest.fixture
+def archive(raw: pl.DataFrame, tmp_path: Path) -> bytes:
+    """Build a Small Stata Release With All Required Columns."""
+    frame = raw.with_columns(
+        wtssnr=pl.lit(1.0),
+        ballot=pl.lit(1),
+        form=pl.lit(2),
+        **{name: pl.lit(None, pl.Int32) for name in CODES if name not in raw.columns},
+    )
+    stata = tmp_path / "gss7224_r3a.dta"
+    prs.write_readstat(frame, stata)
+    buffer = BytesIO()
+
+    with ZipFile(buffer, "w") as zipped:
+        zipped.write(stata, "GSS_stata/gss7224_r3a.dta")
+
+    return buffer.getvalue()
+
+
+def test_stale_columns(archive: bytes, tmp_path: Path) -> None:
+    """Restore Missing Item Columns From the Cached Archive."""
+    (tmp_path / "GSS_stata.zip").write_bytes(archive)
+    parquet = tmp_path / "gss7224_r3a_opinions.parquet"
+    load_gss(tmp_path)
+    pl.read_parquet(parquet).drop("courts").write_parquet(parquet)
+    survey = load_gss(tmp_path)
+    assert survey.responses.filter(item="courts").sort("year", "respondent_id")[
+        "response"
+    ].to_list() == [2, 3, 1]
+
+
+def test_retry_corrupt_download(
+    archive: bytes, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Retry When the Zip Directory Opens but Its Stata Member Fails Extraction."""
+    damaged = bytearray(archive)
+    with ZipFile(BytesIO(archive)) as zipped:
+        content = zipped.read("GSS_stata/gss7224_r3a.dta")
+    damaged[archive.index(content)] ^= 1
+    downloads = iter([bytes(damaged), archive])
+
+    @contextmanager
+    def stream(method: str, url: str, **kwargs: object) -> Generator[httpx.Response]:
+        yield httpx.Response(
+            200, request=httpx.Request(method, url), content=next(downloads)
+        )
+
+    monkeypatch.setattr(httpx, "stream", stream)
+
+    with pytest.raises(BadZipFile, match="CRC"):
+        load_gss(tmp_path)
+
+    assert not (tmp_path / "GSS_stata.zip").exists()
+    assert load_gss(tmp_path).respondents.height == 3
+    assert (tmp_path / "GSS_stata.zip").read_bytes() == archive
+
+
 @pytest.mark.slow
 def test_cached_gss() -> None:
     """Validate the Full Cached Cumulative Release."""
@@ -60,3 +138,4 @@ def test_cached_gss() -> None:
     survey = load_gss(cache)
     assert survey.respondents.height == 75699
     assert survey.items["item"].n_unique() == 64
+    assert survey.balanced(1988, 2018).items["item"].n_unique() == 56

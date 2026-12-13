@@ -13,7 +13,12 @@ from polarization.data.margins import (
     pairwise_margins,
     univariate_margins,
 )
-from polarization.data.simulated import SimulationConfig, draw_parameters, simulate
+from polarization.data.simulated import (
+    SimulationConfig,
+    draw_parameters,
+    simulate,
+    simulate_responses,
+)
 from polarization.data.survey import Survey
 
 
@@ -105,6 +110,14 @@ def test_balanced(survey: Survey) -> None:
     assert balanced.responses.select("year", "item").rows() == [(1992, "a")]
 
 
+def test_balance_before_rotation(survey: Survey) -> None:
+    """Keep Items That Rotate Out After the Inclusive End Year."""
+    balanced = survey.balanced(1990, 1992)
+    assert set(balanced.respondents["year"]) == {1990, 1992}
+    assert set(balanced.items["item"]) == {"a", "b"}
+    assert balanced.responses.equals(survey.responses)
+
+
 def test_univariate_margins(survey: Survey) -> None:
     """Count Each Answer With Its Respondent's Year-Normalized Weight."""
     counts = UnivariateMargins.validate(univariate_margins(survey))
@@ -140,7 +153,7 @@ def config() -> SimulationConfig:
         respondents_per_year=12000,
         delta_bar=0.03,
         omega=0.1,
-        eta=0.7,
+        psi=0.07,
         seed=17,
     )
 
@@ -163,7 +176,7 @@ def test_true_correlations(config: SimulationConfig) -> None:
 
 def test_walk_uses_elapsed_years(config: SimulationConfig) -> None:
     """Recover the Gap-Scaled Drift Exactly at Zero Dispersion."""
-    truth = draw_parameters(replace(config, omega=0))
+    truth = draw_parameters(replace(config, omega=0, psi=0))
     elapsed = np.subtract(truth.years, truth.years[0])[:, None]
     assert np.allclose(truth.s, elapsed * config.delta_bar)
 
@@ -213,7 +226,19 @@ def test_standardized_walk_innovations(config: SimulationConfig) -> None:
     residual = centered / (config.omega * np.sqrt(h[:, None]))
     kernel = np.linalg.cholesky(truth.R[:-1] ** 2)
     whitened = np.linalg.solve(kernel, residual[:, :, None]).squeeze(-1)
-    common = (truth.delta - truth.delta_bar) * np.sqrt(h / config.eta) / config.omega
+    common = (truth.delta - truth.delta_bar) * np.sqrt(h) / truth.psi
     innovations = np.column_stack([whitened, common])
     assert np.max(np.abs(innovations.mean(axis=0))) < 0.22
     assert np.allclose(np.cov(innovations.T), np.eye(innovations.shape[1]), atol=0.30)
+
+
+def test_resample_fixed_truth(config: SimulationConfig) -> None:
+    """Reproduce Independent Response Draws From One Fixed Truth."""
+    config = replace(config, respondents_per_year=80)
+    truth = draw_parameters(config)
+    rng = np.random.default_rng(19)
+    first = simulate_responses(truth, config, rng)
+    second = simulate_responses(truth, config, rng)
+    repeated = simulate_responses(truth, config, np.random.default_rng(19))
+    assert_frame_equal(first.responses, repeated.responses)
+    assert not first.responses.equals(second.responses)

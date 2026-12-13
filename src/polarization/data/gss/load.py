@@ -16,14 +16,23 @@ def recode_gss(raw: pl.DataFrame) -> Survey:
         for name in ("wtssps", "wtssall", "wtssnr")
         if name in raw.columns
     ]
-    ballot = pl.col("ballot") if "ballot" in raw.columns else pl.lit(None)
+    versions = [
+        pl.concat_str(pl.lit(f"{name}="), pl.col(name))
+        for name in ("ballot", "form")
+        if name in raw.columns
+    ]
+    form = (
+        pl.concat_str(versions, separator="|", ignore_nulls=True).replace("", None)
+        if versions
+        else pl.lit(None, pl.String)
+    )
     respondents = raw.select(
         pl.col("year").cast(pl.Int64),
         respondent_id=pl.col("id").cast(pl.Int64),
         weight=pl.coalesce(weights).cast(pl.Float64),
         stratum=pl.col("vstrat").cast(pl.String),
         psu=pl.col("vpsu").cast(pl.String),
-        form=ballot.cast(pl.String),
+        form=form,
     )
     items = (
         pl.read_ndjson(Path(__file__).with_name("questionnaire.jsonl"))
