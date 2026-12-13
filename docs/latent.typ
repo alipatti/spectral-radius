@@ -186,20 +186,19 @@ For non-binary items the likelihood also identifies the scale, so their fit is a
 
 == Pooling Across Years
 
-I partially pool growth rates and dispersions using conjugate priors:
+I partially pool growth rates and dispersions:
 $
-  delta_t mid(|) omega_t & ~ cal(N)(macron(delta), eta omega_t^2 slash h_t), \
-               omega_t^2 & ~ "Inv-"chi^2 (nu, macron(omega)^2),
+    delta_t & ~ cal(N)(macron(delta), psi^2 slash h_t), \
+  omega_t^2 & ~ "Inv-"chi^2 (nu, macron(omega)^2),
 $
 independently across years.
 #footnote[A random walk on $delta_t$ would make the log scales twice integrated. Revisit if growth rates look persistent.]
-The ratio $eta$ sets how far growth rates stray from $macron(delta)$, from constant growth at zero to unrestricted growth in the limit, and $nu$ sets how much dispersion varies across years.
+The scale $psi$ sets how far growth rates stray from $macron(delta)$, from constant growth at zero to unrestricted growth in the limit, and $nu$ sets how much dispersion varies across years.
 I set $nu = infinity$ for now, which fixes $omega_t = macron(omega)$.
-#footnote[With finite $nu$, turbulent years move the common growth and the item-level scatter together. Revisit this tie when loosening $nu$.]
 
 == Two-Stage Estimator
 
-I condition the walk on per-year estimates, for now using only items asked in every survey year:
+I condition the walk on per-year estimates, for now using only the GSS items asked in every survey year from 1988 through 2018:
 
 + Estimate each year's correlations $R_t$ and the non-binary entries $s_o$ of the log scales
   $
@@ -207,6 +206,7 @@ I condition the walk on per-year estimates, for now using only items asked in ev
   $
   by weighted maximum likelihood on the univariate and bivariate margins, each over the respondents who answered.
   Thresholds are fit under invariance and held fixed for the correlations.
+  Each correlation has the weak prior $p(rho) prop 1 - rho^2$, which keeps tables with an empty cell off the boundary.
   Let $hat(s)_o$ be the estimate and $V$ its sampling covariance, a sandwich over the non-binary items jointly and clustered by primary sampling unit.
   The joint form matters because scale errors of two items covary roughly with their squared correlation, the shape of the kernel.
 
@@ -217,7 +217,9 @@ I condition the walk on per-year estimates, for now using only items asked in ev
   where the walk sets $log sigma_(t + 1)^2 = log sigma_t^2 + h_t g_t$.
   Negative eigenvalues of $hat(R)_t dot.o hat(R)_t$ are clipped at zero.
 
-+ Fix $(macron(omega), sqrt(eta))$ at their marginal posterior mode, with $s$ and the growth rates integrated out, under a flat prior on $macron(delta)$ and the boundary-avoiding priors $p(macron(omega)) prop macron(omega)$ and $sqrt(eta) ~ "Gamma"(2, 1)$.
++ Approximate the marginal posterior of $(log macron(omega), log psi)$, with $s$ and the growth rates integrated out, by a Gaussian at its mode, and correct draws from a Student $t$ proposal of the same shape with importance weights.
+  The priors on $macron(delta)$, $macron(omega)$, and $psi$ are flat.
 
-+ Report posterior functionals of $Sigma_t = D_t R_t D_t$ with $R_t$ at its first-stage estimate.
++ Report posterior quantiles of functionals of $Sigma_t = D_t R_t D_t$, averaging over these draws with $R_t$ at its first-stage estimate.
+  #footnote[Under the flat priors, the posterior means of the trace and the norm need not exist.]
   #footnote[Squaring noisy correlations biases $norm(R_t)$ upward by an amount that varies with sample size.]
