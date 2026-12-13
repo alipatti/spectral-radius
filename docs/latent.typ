@@ -205,16 +205,19 @@ I condition the walk on per-year estimates, for now using only items asked in ev
   $
     s := vec(log sigma_2^2, dots.v, log sigma_T^2)
   $
-  by maximum likelihood on the univariate and bivariate margins.
-  Let $hat(s)_o$ be the estimate and $V$ its sampling covariance.
+  by weighted maximum likelihood on the univariate and bivariate margins, each over the respondents who answered.
+  Thresholds are fit under invariance and held fixed for the correlations.
+  Let $hat(s)_o$ be the estimate and $V$ its sampling covariance, a sandwich over the non-binary items jointly and clustered by primary sampling unit.
+  The joint form matters because scale errors of two items covary roughly with their squared correlation, the shape of the kernel.
 
 + Condition the walk on these estimates through
   $
     hat(s)_o mid(|) s ~ cal(N)(s_o, V),
   $
   where the walk sets $log sigma_(t + 1)^2 = log sigma_t^2 + h_t g_t$.
+  Negative eigenvalues of $hat(R)_t dot.o hat(R)_t$ are clipped at zero.
 
-+ Fix $(macron(omega), eta)$ at their marginal posterior mode, with $s$ and the growth rates integrated out, under a flat prior on $macron(delta)$ and $log macron(omega)$ and a prior on $eta$ that vanishes at zero.
++ Fix $(log macron(omega), sqrt(eta))$ at their marginal posterior mode, with $s$ and the growth rates integrated out, under a flat prior on $macron(delta)$ and $log macron(omega)$ and the prior $sqrt(eta) ~ "Gamma"(2, 1)$, which vanishes at zero.
 
 + Report posterior functionals of $Sigma_t = D_t R_t D_t$ with $R_t$ at its first-stage estimate.
   #footnote[Squaring noisy correlations biases $norm(R_t)$ upward by an amount that varies with sample size.]
