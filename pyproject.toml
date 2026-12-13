@@ -1,37 +1,30 @@
 [project]
-name = "spectral-radius"
-version = "0.1.0"
-description = "Add your description here"
+name = "polarization"
+version = "0.2.0"
+description = "Latent opinion covariance from repeated cross-sectional surveys"
 readme = "README.md"
 requires-python = ">=3.13"
 dependencies = [
-    "gabriel",
-    "great-tables>=0.20.0",
-    "inflection>=0.5.1",
-    "matplotlib>=3.10.3",
-    "plotnine>=0.14.5",
-    "plotnine-theme",
-    "polars>=1.30.0",
-    "polars-utils",
-    "pyarrow>=20.0.0",
-    "pyperclip>=1.11.0",
-    "pyreadstat>=1.2.9",
-    "requests>=2.32.3",
-    "rich>=14.0.0",
-    "scipy>=1.15.3",
-    "tqdm>=4.67.1",
+    "dataframely>=3.1.4",
+    "httpx>=0.29.0",
+    "loguru>=0.8.0",
+    "numpy>=2.5.3",
+    "polars>=1.44.2",
+    "polars-readstat>=0.27.1",
+    "scipy>=1.18.1",
 ]
 
 [dependency-groups]
 dev = [
-    "ipython>=9.3.0",
+    "ipython>=9.19.1",
+    "pytest>=9.2.0",
 ]
-
-[tool.uv.sources]
-gabriel = { git = "https://github.com/hemanth-asirvatham/GABRIEL-prerelease" }
-plotnine-theme = { git = "https://github.com/alipatti/plotnine_theme" }
-polars-utils = { git = "https://github.com/alipatti/polars_utils" }
 
 [build-system]
 requires = ["hatchling"]
 build-backend = "hatchling.build"
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+markers = ["slow: monte carlo checks that take more than a few seconds"]
+addopts = "-m 'not slow'"
