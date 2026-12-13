@@ -217,7 +217,7 @@ I condition the walk on per-year estimates, for now using only items asked in ev
   where the walk sets $log sigma_(t + 1)^2 = log sigma_t^2 + h_t g_t$.
   Negative eigenvalues of $hat(R)_t dot.o hat(R)_t$ are clipped at zero.
 
-+ Fix $(log macron(omega), sqrt(eta))$ at their marginal posterior mode, with $s$ and the growth rates integrated out, under a flat prior on $macron(delta)$ and $log macron(omega)$ and the prior $sqrt(eta) ~ "Gamma"(2, 1)$, which vanishes at zero.
++ Fix $(macron(omega), sqrt(eta))$ at their marginal posterior mode, with $s$ and the growth rates integrated out, under a flat prior on $macron(delta)$ and the boundary-avoiding priors $p(macron(omega)) prop macron(omega)$ and $sqrt(eta) ~ "Gamma"(2, 1)$.
 
 + Report posterior functionals of $Sigma_t = D_t R_t D_t$ with $R_t$ at its first-stage estimate.
   #footnote[Squaring noisy correlations biases $norm(R_t)$ upward by an amount that varies with sample size.]
