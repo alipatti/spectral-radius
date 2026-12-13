@@ -29,7 +29,8 @@ This multivariate ordered probit makes two assumptions:
   $
 ] <asm:copula>
 
-The normal margins are only a normalization, but the dependence structure is a substantive restriction.
+Within one year, the normal margins are only a normalization, because free thresholds absorb any monotone transformation of a latent opinion.
+The dependence structure is a substantive restriction.
 It is testable for any pair of items that are not both binary, since the table for items $j$ and $k$ has $c_j c_k - 1$ free cells against $c_j + c_k - 1$ parameters.
 
 #ali.assumption(title: [Measurement Invariance])[
@@ -41,6 +42,8 @@ It is testable for any pair of items that are not both binary, since the table f
 
 Invariance puts latent opinion in the same units every year.
 #footnote[This needs a test.]
+Together with normal margins, it is also what identifies scale: Each year's margin must be a location-scale shift of the base year's on the probit scale.
+Another latent family, such as the logistic, would imply different variance ratios from the same responses.
 
 I normalize the base year to $mu_1 = 0$ and $"diag"(Sigma_1) = 1$.
 Write
@@ -77,7 +80,12 @@ $
             & = q^(-2) sum r_(j k)^2         && #h(1in) #[#hide[(]or mean squared correlation)] \
       gamma & := P(Sigma) slash P(R)         && #h(1in) #[(reinforcement)]
 $
-Reinforcement is large when the high-variance items correlate with each other and small when they do not.
+All three factors depend on $R$ only through its squared entries, since
+$
+  norm(Sigma)^2 = sum_(j, k) sigma_j^2 sigma_k^2 r_(j k)^2.
+$
+Reinforcement is one when all scales are equal.
+It rises when scales become unequal and rises further when the high-variance items correlate with each other.
 
 == Between Versus Within Groups
 
@@ -96,7 +104,7 @@ The alignment rises as within-group disagreement rotates onto between-group disa
 
 = Identification
 
-A single cross-section identifies only $R_t$ and the thresholds.
+A single cross-section identifies only $R_t$ and the standardized thresholds $(tau_(j k) - mu_(t j)) slash sigma_(t j)$.
 Across years, invariance adds the margins
 $
   PP(x_(t j) <= k) = Phi((tau_(j k) - mu_(t j)) / sigma_(t j)),
@@ -108,7 +116,7 @@ So the answer depends on the number of categories:
 - $c_j = 3$: the mean and scale are just identified.
 - $c_j >= 4$: the model is overidentified, so invariance is testable.
 
-So the correlation $R_t$ is always identified, but the scale $sigma_(t j)$ only for items with more than two responses.
+So each correlation is identified in any year in which some respondents answer both items, but the scale $sigma_(t j)$ only for items with more than two responses.
 
 == Scale of Binary Items
 
@@ -180,7 +188,6 @@ where $omega_t$ sets how far individual items stray from the common growth in on
 The variance falls with the gap because $g_t$ averages $h_t$ annual steps.
 #footnote[Conditioning on $R_t$ makes it a generated regressor. Need to make sure this doesn't introduce bias from "using the data twice".]
 With this kernel, the two scale assumptions make the log variances of all items a correlated random walk.
-#footnote[Applying the same principle to the means, with steps $mu_(t + 1) - mu_t ~ cal(N)(0, xi^2 R_t)$, would let binary items inform scale themselves. This extension matters most for all-binary data.]
 The walk applies to every item.
 For non-binary items the likelihood also identifies the scale, so their fit is a check on the walk.
 
@@ -207,19 +214,28 @@ I condition the walk on per-year estimates, for now using only the GSS items ask
   by weighted maximum likelihood on the univariate and bivariate margins, each over the respondents who answered.
   Thresholds are fit under invariance and held fixed for the correlations.
   Each correlation has the weak prior $p(rho) prop 1 - rho^2$, which keeps tables with an empty cell off the boundary.
-  Let $hat(s)_o$ be the estimate and $V$ its sampling covariance, a sandwich over the non-binary items jointly and clustered by primary sampling unit.
+  Let $hat(s)_o$ be the estimate and $V$ its sampling covariance, a sandwich over the non-binary items jointly and clustered by primary sampling unit within strata.
   The joint form matters because scale errors of two items covary roughly with their squared correlation, the shape of the kernel.
+
++ Estimate $R_t dot.o R_t$ by $hat(K)_t$, with unit diagonal and off-diagonal entries
+  $
+    hat(r)_(t j k)^2 - hat(v)_(t j k),
+  $
+  where $hat(v)_(t j k)$ is the sampling variance of $hat(r)_(t j k)$ from the same clustered scores.
+  Squaring a noisy correlation overstates its square by this variance, which changes with sample size.
+  To first order, the correction equals replacing each square with the product of estimates from two balanced half-samples.
 
 + Condition the walk on these estimates through
   $
     hat(s)_o mid(|) s ~ cal(N)(s_o, V),
   $
   where the walk sets $log sigma_(t + 1)^2 = log sigma_t^2 + h_t g_t$.
-  Negative eigenvalues of $hat(R)_t dot.o hat(R)_t$ are clipped at zero.
+  The kernel is the nearest correlation matrix to $hat(K)_t$, which need not be positive semidefinite.
 
 + Approximate the marginal posterior of $(log macron(omega), log psi)$, with $s$ and the growth rates integrated out, by a Gaussian at its mode, and correct draws from a Student $t$ proposal of the same shape with importance weights.
   The priors on $macron(delta)$, $macron(omega)$, and $psi$ are flat.
 
-+ Report posterior quantiles of functionals of $Sigma_t = D_t R_t D_t$, averaging over these draws with $R_t$ at its first-stage estimate.
++ Report posterior quantiles of functionals of $Sigma_t = D_t R_t D_t$, averaging over these draws.
   #footnote[Under the flat priors, the posterior means of the trace and the norm need not exist.]
-  #footnote[Squaring noisy correlations biases $norm(R_t)$ upward by an amount that varies with sample size.]
+  The functionals depend on $R_t$ only through $R_t dot.o R_t$, so I evaluate them at $hat(K)_t$ without forming a valid $R_t$.
+  Sampling error in $hat(K)_t$ enters through multiplier draws of the clustered scores.
