@@ -3,11 +3,26 @@ from itertools import combinations
 
 import numpy as np
 import polars as pl
-from scipy.special import erfc, ndtr, roots_legendre, xlogy
+from scipy.integrate import tanhsinh
+from scipy.special import erfc, log_ndtr, ndtr, roots_legendre
 
 from polarization.estimators.thresholds import ThresholdFit, _probabilities
 
 _NODES, _WEIGHTS = roots_legendre(16)
+
+
+def _log_conditional_integrand(
+    x: np.ndarray,
+    lower: np.ndarray,
+    upper: np.ndarray,
+    rho: np.ndarray,
+    sd: np.ndarray,
+) -> np.ndarray:
+    lo, hi = (lower - rho * x) / sd, (upper - rho * x) / sd
+    # reflect positive intervals before subtracting log cdfs
+    lo, hi = np.where(lo > 0, -hi, lo), np.where(lo > 0, -lo, hi)
+    small, large = log_ndtr(lo), log_ndtr(hi)
+    return large + np.log(-np.expm1(small - large)) - x**2 / 2
 
 
 class _Rectangles:
@@ -15,7 +30,11 @@ class _Rectangles:
 
     def __init__(self, a: np.ndarray, b: np.ndarray) -> None:
         self.independent = _probabilities(a)[:, :, None] * _probabilities(b)[:, None, :]
-        self.a, self.b = a, b
+        self.x = np.pad(a, ((0, 0), (1, 1)), constant_values=(-np.inf, np.inf))
+        self.y = np.pad(b, ((0, 0), (1, 1)), constant_values=(-np.inf, np.inf))
+        self.nonempty = (self.x[:, :-1] < self.x[:, 1:])[:, :, None] & (
+            self.y[:, :-1] < self.y[:, 1:]
+        )[:, None, :]
         x, y = a[:, :, None], b[:, None, :]
         self.finite = np.isfinite(x) & np.isfinite(y)
         x, y = np.where(self.finite, x, 0), np.where(self.finite, y, 0)
@@ -27,7 +46,7 @@ class _Rectangles:
             self.finite, np.exp(-self.minus / (1 - r) - self.plus / (1 + r)), 0
         ) / (2 * np.pi)
 
-    def evaluate(self, rho: np.ndarray) -> np.ndarray:
+    def _corner_mass(self, rho: np.ndarray) -> np.ndarray:
         # integrate in arcsin(rho) to remove the square-root singularity
         angle = np.arcsin(rho)[:, None, None]
         end = np.where(abs(rho) > 0.98, np.sign(rho), 0)[:, None, None]
@@ -69,16 +88,8 @@ class _Rectangles:
 
         if endpoint:
             # at either endpoint the two latent ranks coincide up to reversal
-            u = np.pad(ndtr(self.a), ((0, 0), (1, 1)), constant_values=(0, 1))[
-                :, :, None
-            ]
-            v = np.pad(
-                np.where(end[:, 0, :] < 0, ndtr(-self.b), ndtr(self.b)),
-                ((0, 0), (1, 1)),
-                constant_values=(0, 1),
-            )[:, None, :]
-            v[:, :, 0] = end[:, 0, :] < 0
-            v[:, :, -1] = end[:, 0, :] >= 0
+            u = ndtr(self.x[:, :, None])
+            v = ndtr(np.where(end < 0, -self.y[:, None, :], self.y[:, None, :]))
             lower = np.maximum(u[:, :-1], np.minimum(v[:, :, :-1], v[:, :, 1:]))
             upper = np.minimum(u[:, 1:], np.maximum(v[:, :, :-1], v[:, :, 1:]))
             base = np.where(end != 0, (upper - lower).clip(min=0), base)
@@ -90,20 +101,64 @@ class _Rectangles:
 
         return (base + cells(corners * half)).clip(min=0)
 
+    def evaluate(self, rho: np.ndarray) -> np.ndarray:
+        return np.exp(self.log_mass(rho, self.nonempty))
+
+    def log_mass(self, rho: np.ndarray, occupied: np.ndarray) -> np.ndarray:
+        mass = self._corner_mass(rho)
+        # corner differences have absolute quadrature and roundoff error
+        tail = occupied & (mass < 1e-7) & self.nonempty & (abs(rho) < 1)[:, None, None]
+        with np.errstate(divide="ignore"):
+            result = np.log(mass)
+
+        if tail.any():
+            pair, i, j = np.nonzero(tail)
+            x, y = self.x, self.y
+            r = rho[pair]
+            sd = np.sqrt((1 - r) * (1 + r))
+
+            with np.errstate(over="ignore", invalid="ignore", divide="ignore"):
+                integral = tanhsinh(
+                    _log_conditional_integrand,
+                    x[pair, i],
+                    x[pair, i + 1],
+                    args=(y[pair, j], y[pair, j + 1], r, sd),
+                    log=True,
+                    rtol=np.log(1e-10),
+                )
+            result[tail] = integral.integral - np.log(2 * np.pi) / 2
+
+        return result
+
+
+def _log_posterior(
+    rectangles: _Rectangles, counts: np.ndarray, rho: np.ndarray
+) -> np.ndarray:
+    occupied = counts > 0
+    log_mass = rectangles.log_mass(rho, occupied)
+    return (counts * np.where(occupied, log_mass, 0)).sum(axis=(1, 2)) + np.log1p(
+        -(rho**2)
+    )
+
 
 def _fit_batch(counts: np.ndarray, a: np.ndarray, b: np.ndarray) -> np.ndarray:
     rectangles = _Rectangles(a, b)
+    grid = np.sin(np.linspace(-np.pi / 2, np.pi / 2, 15))
+    values = np.full((len(grid), len(a)), -np.inf)
+
+    for k, r in enumerate(grid[1:-1], 1):
+        values[k] = _log_posterior(rectangles, counts, np.full(len(a), r))
+
+    peaks = (values[1:-1] >= values[:-2]) & (values[1:-1] >= values[2:])
+    k, pair = np.nonzero(peaks & np.isfinite(values[1:-1]))
+    k += 1
+    lo, hi = grid[k - 1], grid[k + 1]
+    candidates = _Rectangles(a[pair], b[pair])
+    tables = counts[pair]
 
     def likelihood(rho: np.ndarray) -> np.ndarray:
-        mass = rectangles.evaluate(rho)
-        return xlogy(counts, mass).sum(axis=(1, 2))
+        return _log_posterior(candidates, tables, rho)
 
-    # sparse tables can have multiple modes or attain their maximum at an endpoint
-    grid = np.sin(np.linspace(-np.pi / 2, np.pi / 2, 15))
-    values = np.stack([likelihood(np.full(len(a), r)) for r in grid])
-    best = values.argmax(axis=0)
-    lo = grid[(best - 1).clip(min=0)]
-    hi = grid[(best + 1).clip(max=len(grid) - 1)]
     fraction = (np.sqrt(5) - 1) / 2
     x = hi - fraction * (hi - lo)
     y = lo + fraction * (hi - lo)
@@ -117,21 +172,23 @@ def _fit_batch(counts: np.ndarray, a: np.ndarray, b: np.ndarray) -> np.ndarray:
         x, y = np.where(left, trial, y), np.where(left, x, trial)
         fx, fy = np.where(left, value, fy), np.where(left, fx, value)
 
-    peak = values.max(axis=0)
-    rho = np.where(np.maximum(fx, fy) > peak, np.where(fx >= fy, x, y), grid[best])
-    flat = peak - values.min(axis=0) <= 1e-13 * counts.sum(axis=(1, 2))
-    return np.where(flat, np.nan, rho)
+    score = np.maximum(fx, fy)
+    rho = np.where(fx >= fy, x, y)
+    rho = np.where(score > values[k, pair], rho, grid[k])
+    score = np.maximum(score, values[k, pair])
+    peak = np.full(len(a), -np.inf)
+    np.maximum.at(peak, pair, score)
+    best = score == peak[pair]
+    result = np.full(len(a), np.nan)
+    result[pair[best]] = rho[best]
+    identified = np.isfinite(a).any(axis=1) & np.isfinite(b).any(axis=1)
+    return np.where(identified, result, np.nan)
 
 
 def fit_correlations(margins: pl.DataFrame, thresholds: ThresholdFit) -> pl.DataFrame:
     """Fit Each Fielded Pair With Its Invariant Standardized Thresholds."""
-    schema = {
-        "year": pl.Int64,
-        "item_a": pl.String,
-        "item_b": pl.String,
-        "rho": pl.Float64,
-    }
-    keys = ["year", "item_a", "item_b"]
+    key_schema = {"year": pl.Int64, "item_a": pl.String, "item_b": pl.String}
+    keys = list(key_schema)
     cuts = thresholds.standardized.sort("cut").group_by("year", "item").agg("a")
     pairs = [
         (year, i, j, a, b)
@@ -143,14 +200,16 @@ def fit_correlations(margins: pl.DataFrame, thresholds: ThresholdFit) -> pl.Data
     grid = pl.DataFrame(
         pairs,
         schema={
-            **{k: schema[k] for k in keys},
+            **key_schema,
             "a": pl.List(pl.Float64),
             "b": pl.List(pl.Float64),
         },
         orient="row",
     ).with_row_index("pair")
     cells = grid.select(*keys, "pair").join(margins, on=keys, validate="1:m")
-    counts = cells.group_by("pair").agg("response_a", "response_b", "weight")
+    counts = cells.group_by("pair").agg(
+        "response_a", "response_b", "weight", pl.col("n").sum()
+    )
     batches = grid.join(counts, on="pair", validate="1:1").with_columns(
         na=pl.col("a").list.len(), nb=pl.col("b").list.len()
     )
@@ -169,7 +228,12 @@ def fit_correlations(margins: pl.DataFrame, thresholds: ThresholdFit) -> pl.Data
             ] = batch["weight"].explode(empty_as_null=False).to_numpy()
             result[batch["pair"].to_numpy()] = _fit_batch(tables, a, b)
 
-    return grid.select(*keys, rho=pl.Series(result, nan_to_null=True)).sort(keys)
+    return (
+        grid.with_columns(rho=pl.Series(result, nan_to_null=True))
+        .join(counts.select("pair", "n"), on="pair", how="left", validate="1:1")
+        .select(*keys, "rho", n=pl.col("n").fill_null(0))
+        .sort(keys)
+    )
 
 
 def correlation_array(
@@ -185,7 +249,9 @@ def correlation_array(
     diag = np.arange(len(j))
     array[:, diag, diag] = 1
 
-    for year, a, b, rho in correlations.iter_rows():
+    for year, a, b, rho in correlations.select(
+        "year", "item_a", "item_b", "rho"
+    ).iter_rows():
         if year in t and a in j and b in j:
             array[t[year], j[a], j[b]] = array[t[year], j[b], j[a]] = rho
 

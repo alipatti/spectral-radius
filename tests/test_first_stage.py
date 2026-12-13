@@ -1,7 +1,9 @@
 import numpy as np
 import polars as pl
 import pytest
-from scipy.optimize import approx_fprime
+from scipy.integrate import quad
+from scipy.optimize import approx_fprime, minimize_scalar
+from scipy.special import ndtr
 from scipy.stats import multivariate_normal
 
 from polarization.data.margins import pairwise_margins, univariate_margins
@@ -96,7 +98,11 @@ def test_recover_correlations(recovery: tuple[Survey, Truth, ThresholdFit]) -> N
     survey, truth, fit = recovery
     frame = fit_correlations(pairwise_margins(survey), fit)
     assert np.allclose(
-        correlation_array(frame, truth.items[::-1]), truth.R[:, ::-1, ::-1], atol=0.04
+        correlation_array(
+            frame.select("n", "rho", "item_b", "year", "item_a"), truth.items[::-1]
+        ),
+        truth.R[:, ::-1, ::-1],
+        atol=0.04,
     )
 
 
@@ -108,25 +114,48 @@ def test_missing_pair(recovery: tuple[Survey, Truth, ThresholdFit]) -> None:
     )
     frame = fit_correlations(margins, fit)
     assert frame["rho"].null_count() == 2
+    assert frame.filter(pl.col("rho").is_null())["n"].to_list() == [0, 0]
     assert np.isnan(correlation_array(frame, ["c", "a"])[1, 0, 1])
+
+
+def test_pair_counts(recovery: tuple[Survey, Truth, ThresholdFit]) -> None:
+    """Count Joint Respondents Across the Occupied Cells."""
+    survey, _, fit = recovery
+    margins = pairwise_margins(survey)
+    keys = ["year", "item_a", "item_b"]
+    frame = fit_correlations(margins, fit)
+    expected = margins.group_by(keys).agg(pl.col("n").sum()).sort(keys)
+    assert frame.select(*keys, "n").equals(expected)
+
+
+def test_invariance_effective_dimensions(
+    recovery: tuple[Survey, Truth, ThresholdFit],
+) -> None:
+    """Exclude Empty Years and Globally Empty Categories From Restrictions."""
+    survey, _, _ = recovery
+    responses = survey.responses.filter(
+        (pl.col("item") != "c") | ((pl.col("year") != 3) & (pl.col("response") != 2))
+    )
+    fit = fit_thresholds(Survey(survey.respondents, survey.items, responses))
+    assert fit.invariance.filter(item="c")["df"].item() == 1
 
 
 def test_empty_category() -> None:
     """Pool an Empty Intermediate Category Across Years Under Invariance."""
     counts = np.array([[15.0, 18.0, 12.0, 10.0], [21.0, 0.0, 14.0, 13.0]])
-    a, mu, s = _fit_item(counts)
+    a, mu, s, _ = _fit_item(counts)
     assert np.all(np.diff(a, axis=1) > 0)
     assert np.allclose(a, (a[0] - mu[:, None]) * np.exp(-s[:, None] / 2))
 
 
 def test_boundary_year() -> None:
     """Retain Empirical Cuts and Surface an Unidentified Ternary Scale."""
-    a, _, s = _fit_item(np.array([[10.0, 20.0, 10.0], [20.0, 0.0, 20.0]]))
+    a, _, s, _ = _fit_item(np.array([[10.0, 20.0, 10.0], [20.0, 0.0, 20.0]]))
     assert np.array_equal(a[1], [0.0, 0.0])
     assert np.isnan(s[1])
 
 
-def test_invariance_lr(recovery: tuple[Survey, Truth, ThresholdFit]) -> None:
+def test_invariance_deviance(recovery: tuple[Survey, Truth, ThresholdFit]) -> None:
     """Compare the Restricted and Saturated Weighted Log Likelihoods."""
     survey, _, fit = recovery
 
@@ -141,7 +170,9 @@ def test_invariance_lr(recovery: tuple[Survey, Truth, ThresholdFit]) -> None:
     expected = (
         2 * (n * np.log((n / n.sum(axis=1, keepdims=True)) / _probabilities(a))).sum()
     )
-    assert fit.invariance.select("lr", "df").row(0) == pytest.approx((expected, 4))
+    assert fit.invariance.select("deviance", "df").row(0) == pytest.approx(
+        (expected, 4)
+    )
 
 
 @pytest.fixture(scope="module")
@@ -207,10 +238,84 @@ def test_sampling_coverage(monte_carlo: tuple[np.ndarray, np.ndarray]) -> None:
 
 
 def test_boundary_correlation() -> None:
-    """Fit a Perfectly Concordant Binary Pair at the Endpoint."""
-    cuts = np.zeros((1, 1))
-    counts = np.array([[[12.0, 0.0], [0.0, 12.0]]])
-    assert _fit_batch(counts, cuts, cuts)[0] == 1
+    """Keep a Binary Pair With an Empty Cell Inside the Boundary."""
+    counts = np.array([[[12.0, 6.0], [0.0, 18.0]]])
+    rho = _fit_batch(counts, np.array([[0.0]]), np.array([[-0.43]]))[0]
+    assert 0 < rho < 0.999
+
+
+def test_discordant_tail_mass() -> None:
+    """Resolve a Discordant Cell Far Below Machine Epsilon."""
+    rectangles = _Rectangles(np.array([[2.0]]), np.array([[-2.0]]))
+    mass = rectangles.evaluate(np.array([0.95]))
+    assert mass[0, 1, 0] == pytest.approx(5.64e-39, rel=0.001, abs=0)
+
+
+@pytest.mark.parametrize(
+    ("a", "b", "counts"),
+    [
+        (
+            [-1.23220771, 0.19778079],
+            [0.64091045, 1.03685742],
+            [[0, 0, 1], [0, 0, 0], [0, 50, 39]],
+        ),
+        (
+            [-0.05995355, 0.08763860],
+            [0.25110141, 1.21270059],
+            [[0, 0, 0], [45, 17, 0], [0, 0, 0]],
+        ),
+        # tripling the weights makes the lower grid peak win after refinement
+        (
+            [-0.05995355, 0.08763860],
+            [0.25110141, 1.21270059],
+            [[0, 0, 0], [135, 51, 0], [0, 0, 0]],
+        ),
+    ],
+)
+def test_sparse_polychoric_mode(
+    a: list[float], b: list[float], counts: list[list[int]]
+) -> None:
+    """Match the Global Penalized Mode From Conditional-Normal Integration."""
+    table = np.array(counts)
+    x = np.r_[-np.inf, a, np.inf]
+    y = np.r_[-np.inf, b, np.inf]
+
+    def objective(rho: float) -> float:
+        sd = np.sqrt(1 - rho**2)
+        score = np.log1p(-(rho**2))
+
+        def integrand(z: float, j: int) -> float:
+            lo, hi = (y[j : j + 2] - rho * z) / sd
+
+            if lo > 0:
+                lo, hi = -hi, -lo
+
+            return np.exp(-(z**2) / 2) * (ndtr(hi) - ndtr(lo)) / np.sqrt(2 * np.pi)
+
+        for i, j in zip(*np.nonzero(table), strict=True):
+            mass = quad(
+                integrand, x[i], x[i + 1], args=(j,), epsabs=1e-80, epsrel=1e-10
+            )[0]
+
+            if mass == 0:
+                return np.inf
+
+            score += table[i, j] * np.log(mass)
+
+        return -score
+
+    grid = np.linspace(-0.9999, 0.9999, 101)
+    values = np.array([objective(r) for r in grid])
+    minima = 1 + np.flatnonzero(
+        (values[1:-1] < values[:-2]) & (values[1:-1] < values[2:])
+    )
+    modes = [
+        minimize_scalar(objective, bounds=(grid[k - 1], grid[k + 1]), method="bounded")
+        for k in minima
+    ]
+    expected = min(modes, key=lambda mode: mode.fun).x
+    rho = _fit_batch(table[None], np.array([a]), np.array([b]))[0]
+    assert rho == pytest.approx(expected, abs=3e-6)
 
 
 def test_uninformative_correlation() -> None:

@@ -97,10 +97,7 @@ def _regular_fit(counts: np.ndarray) -> tuple[np.ndarray, np.ndarray, np.ndarray
     return (tau - mu[:, None]) * np.exp(-s[:, None] / 2), mu, s
 
 
-def _fit_item(counts: np.ndarray) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
-    a = _empirical(counts)
-    mu = np.full(len(a), np.nan)
-    s = mu.copy()
+def _fit_item(counts: np.ndarray) -> tuple[np.ndarray, np.ndarray, np.ndarray, int]:
     active = counts.sum(axis=0) > 0
     reduced = counts[:, active]
     observed = reduced > 0
@@ -112,23 +109,24 @@ def _fit_item(counts: np.ndarray) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
         adjacent = (observed[:, :-1] & observed[:, 1:]).any(axis=1)
         regular |= (n == 2) & ~adjacent & ~(observed[:, 0] & observed[:, -1])
 
+    if regular.all() and active.all():
+        return (*_regular_fit(counts), (len(counts) - 1) * (counts.shape[1] - 3))
+
+    a = _empirical(counts)
+    mu = np.full(len(a), np.nan)
+    s = mu.copy()
+    df = 0
+
     if regular.any():
-        informative = reduced[regular]
-
-        if (informative.sum(axis=0) == 0).any():
-            fitted, location, log_scale = _fit_item(informative)
-        else:
-            fitted, location, log_scale = _regular_fit(informative)
-
-        extended = np.pad(fitted, ((0, 0), (1, 1)), constant_values=0)
-        extended[:, 0], extended[:, -1] = -np.inf, np.inf
+        fitted, location, log_scale, df = _fit_item(reduced[regular])
+        extended = np.pad(fitted, ((0, 0), (1, 1)), constant_values=(-np.inf, np.inf))
         a[regular] = extended[:, active.cumsum()[:-1]]
 
         if regular[0]:
             mu[regular], s[regular] = location, log_scale
 
     mu[0] = s[0] = 0.0
-    return a, mu, s
+    return a, mu, s, df
 
 
 def fit_thresholds(survey: Survey) -> ThresholdFit:
@@ -156,7 +154,7 @@ def fit_thresholds(survey: Survey) -> ThresholdFit:
             observed["response"].to_numpy() - 1,
         ] = observed["weight"]
         empirical = _empirical(counts)
-        a, mu, s = _fit_item(counts)
+        a, mu, s, df = _fit_item(counts)
         cuts.extend(
             (int(year), item, k, x, y)
             for year, row, raw in zip(years, a, empirical, strict=True)
@@ -173,13 +171,7 @@ def fit_thresholds(survey: Survey) -> ThresholdFit:
             n = counts[mask]
             sat = xlogy(n, n / n.sum(axis=1, keepdims=True)).sum()
             restricted = xlogy(n, _probabilities(a[mask])).sum()
-            diagnostics.append(
-                (
-                    item,
-                    max(0.0, 2 * (sat - restricted)),
-                    (categories - 3) * (len(years) - 1),
-                )
-            )
+            diagnostics.append((item, max(0.0, 2 * (sat - restricted)), df))
 
     key = {"year": pl.Int64, "item": pl.String}
     table = (
@@ -210,7 +202,7 @@ def fit_thresholds(survey: Survey) -> ThresholdFit:
         .sort("year", "item"),
         pl.DataFrame(
             diagnostics,
-            schema={"item": pl.String, "lr": pl.Float64, "df": pl.Int64},
+            schema={"item": pl.String, "deviance": pl.Float64, "df": pl.Int64},
             orient="row",
         ),
     )
