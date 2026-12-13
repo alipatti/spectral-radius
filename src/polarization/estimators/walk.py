@@ -29,6 +29,10 @@ class WalkPrior:
         for t in np.flatnonzero(self.min_eigenvalues < 0):
             kernels[t] = (vectors[t] * values[t].clip(min=0)) @ vectors[t].T
 
+        self._step_roots = (
+            vectors * np.sqrt(gaps[:, None] * values.clip(min=0))[:, None, :]
+        )
+        self._sqrt_gaps = np.sqrt(gaps)
         self._cumulative = np.cumsum(gaps[:, None, None] * kernels, axis=0)
         self._years, self._items = np.indices((gaps.size, self.n_items)).reshape(2, -1)
 
@@ -42,13 +46,34 @@ class WalkPrior:
         shared = np.minimum.outer(t, u)
         return self._cumulative[shared, j[:, None], k], self.elapsed[shared]
 
-    def covariance(self, eta: float) -> np.ndarray:
-        """Return the Year-Major Prior Covariance per Unit Omega Squared."""
-        cumulative = self._cumulative + eta * self.elapsed[:, None, None]
+    def covariance(self, omega: float, psi: float) -> np.ndarray:
+        """Return the Year-Major Prior Covariance."""
+        cumulative = omega**2 * self._cumulative + psi**2 * self.elapsed[:, None, None]
         time = np.arange(self.elapsed.size)
         blocks = cumulative[np.minimum.outer(time, time)]
         dimension = self.elapsed.size * self.n_items
         return blocks.transpose(0, 2, 1, 3).reshape(dimension, dimension)
+
+    def _draw_centered(
+        self,
+        rng: np.random.Generator,
+        size: int,
+        omega: float,
+        psi: float,
+    ) -> np.ndarray:
+        noise = rng.standard_normal((self.elapsed.size, self.n_items, size))
+        steps = omega * (self._step_roots @ noise)
+        common = rng.standard_normal((self.elapsed.size, 1, size))
+        steps += psi * self._sqrt_gaps[:, None, None] * common
+        return steps.cumsum(axis=0).reshape(-1, size)
+
+
+def _covariance_root(covariance: np.ndarray) -> np.ndarray:
+    try:
+        return cholesky(covariance, lower=True)
+    except np.linalg.LinAlgError:
+        values, vectors = np.linalg.eigh(covariance)
+        return vectors * np.sqrt(values.clip(min=0))
 
 
 @dataclass(frozen=True)
@@ -63,8 +88,7 @@ class ConditionalScales:
 
     @cached_property
     def _root(self) -> np.ndarray:
-        values, vectors = np.linalg.eigh(self.covariance)
-        return vectors * np.sqrt(values.clip(min=0))
+        return _covariance_root(self.covariance)
 
     def draw(self, rng: np.random.Generator, size: int) -> np.ndarray:
         """Draw Paths With Shape (Size, Years, Items) Including the Base Year."""
@@ -84,7 +108,7 @@ class _RestrictedFit:
 
 @dataclass(frozen=True)
 class HyperparameterPosterior:
-    """Store Importance Draws in Log Omega and Log Eta Coordinates."""
+    """Store Importance Draws in Log Omega and Log Psi Coordinates."""
 
     draws: np.ndarray
     weights: np.ndarray
@@ -99,7 +123,7 @@ class HyperparameterPosterior:
         positive = self.weights > 0
         weights = self.weights[positive]
 
-        for name, logs in zip(("omega", "eta"), self.draws[positive].T, strict=True):
+        for name, logs in zip(("omega", "psi"), self.draws[positive].T, strict=True):
             values = np.exp(logs)
             mean = weights @ values
             sd = np.sqrt(weights @ ((values - mean) ** 2))
@@ -121,20 +145,32 @@ class WalkPosterior:
     hyperparameters: HyperparameterPosterior
 
     def draw(
-        self, rng: np.random.Generator, size: int, *, components: int = 32
+        self,
+        rng: np.random.Generator,
+        size: int,
+        *,
+        components: int | None = None,
     ) -> np.ndarray:
-        """Share Each Conditional Factorization Across a Batch of Paths."""
-        weights = self.hyperparameters.weights
-        n = min(components, size)
-        indices = rng.choice(len(weights), size=n, p=weights)
+        """Resample Stratified Components, Defaulting to Four Times the Square Root of Size."""
+        if size < 1 or (components is not None and components < 1):
+            raise ValueError("Supply Positive Path and Component Counts")
+
+        if components is None:
+            components = int(np.ceil(4 * np.sqrt(size)))
+
+        n = min(size, components)
+        cumulative = self.hyperparameters.weights.cumsum()
+        strata = (np.arange(n) + rng.random(n)) / n
+        indices = np.searchsorted(cumulative, strata * cumulative[-1], side="right")
+        rng.shuffle(indices)
         batch_sizes = size // n + (np.arange(n) < size % n)
         selected, counts = np.unique(
             np.repeat(indices, batch_sizes), return_counts=True
         )
         paths = np.concatenate(
             [
-                self.model.conditional(self.hyperparameters.draws[i]).draw(
-                    rng, int(count)
+                self.model._draw_conditional(
+                    self.hyperparameters.draws[i], rng, int(count)
                 )
                 for i, count in zip(selected, counts, strict=True)
             ]
@@ -184,8 +220,8 @@ class WalkModel:
         self._sampling = sampling_covariance
         self._data = np.column_stack((prior.elapsed[year_index - 1], observed))
 
-    def _restricted_fit(self, omega_squared: float, eta: float) -> _RestrictedFit:
-        covariance = self._sampling + omega_squared * (self._base + eta * self._common)
+    def _restricted_fit(self, omega: float, psi: float) -> _RestrictedFit:
+        covariance = self._sampling + omega**2 * self._base + psi**2 * self._common
         factor = cholesky(covariance, lower=True, check_finite=False)
         design, response = solve_triangular(factor, self._data, lower=True).T
         variance = 1 / (design @ design)
@@ -223,9 +259,9 @@ class WalkModel:
     def log_likelihood(self, theta: np.ndarray) -> float:
         """Integrate the Common Drift Against Unit Flat Density."""
         values, shocks, data, constant = self._contrasts
-        log_omega, log_eta = theta
+        log_omega, log_psi = theta
         diagonal = 1 - values + np.exp(2 * log_omega) * values
-        scaled = shocks * np.exp(log_omega + log_eta / 2) / np.sqrt(diagonal[:, None])
+        scaled = shocks * np.exp(log_psi) / np.sqrt(diagonal[:, None])
         response = data / np.sqrt(diagonal)
         factor = cholesky(np.eye(shocks.shape[1]) + scaled.T @ scaled, lower=True)
         effects = cho_solve((factor, True), scaled.T @ response)
@@ -238,10 +274,8 @@ class WalkModel:
         )
 
     def log_posterior(self, theta: np.ndarray) -> float:
-        """Evaluate the Marginal Density in Log Omega and Log Eta Coordinates."""
-        log_omega, log_eta = theta
-        log_prior = 2 * log_omega + log_eta - np.exp(log_eta / 2)
-        return self.log_likelihood(theta) + log_prior
+        """Evaluate the Marginal Density in Log Omega and Log Psi Coordinates."""
+        return self.log_likelihood(theta) + float(np.sum(theta))
 
     def posterior(self, rng: np.random.Generator, size: int = 1024) -> WalkPosterior:
         """Importance-Correct a Student Proposal Based on the Modal Curvature."""
@@ -258,7 +292,7 @@ class WalkModel:
         def objective(point: np.ndarray) -> float:
             return -self.log_posterior(point)
 
-        start = np.array([np.log(max(scale, np.finfo(float).eps)), 0.0])
+        start = np.full(2, np.log(max(scale, np.finfo(float).eps)))
         result = minimize(
             objective,
             start,
@@ -280,20 +314,51 @@ class WalkModel:
         weights = np.exp(log_weights - logsumexp(log_weights))
         return WalkPosterior(self, HyperparameterPosterior(draws, weights))
 
+    @cached_property
+    def _sampling_root(self) -> np.ndarray:
+        return _covariance_root(self._sampling)
+
+    @cached_property
+    def _cross_components(self) -> tuple[np.ndarray, np.ndarray]:
+        grid = (self.prior._years, self.prior._items)
+        return self.prior._components(self._indices, grid)
+
+    def _cross_covariance(self, omega: float, psi: float) -> np.ndarray:
+        base, common = self._cross_components
+        return omega**2 * base + psi**2 * common
+
+    def _draw_conditional(
+        self,
+        theta: np.ndarray,
+        rng: np.random.Generator,
+        size: int,
+    ) -> np.ndarray:
+        omega, psi = np.exp(theta)
+        fit = self._restricted_fit(omega, psi)
+        drift = rng.normal(fit.drift, np.sqrt(fit.variance), size)
+        paths = self.prior._draw_centered(rng, size, omega, psi)
+        paths += self.prior.elapsed[self.prior._years, None] * drift
+        year, item = self._indices
+        simulated = paths[year * self.prior.n_items + item]
+        simulated += self._sampling_root @ rng.standard_normal(simulated.shape)
+        # correct each joint draw by its observed prediction error at fixed drift.
+        correction = cho_solve((fit.factor, True), self._data[:, 1, None] - simulated)
+        paths += self._cross_covariance(omega, psi).T @ correction
+        shaped = paths.T.reshape(size, -1, self.prior.n_items)
+        return np.pad(shaped, ((0, 0), (1, 0), (0, 0)))
+
     def conditional(self, theta: np.ndarray) -> ConditionalScales:
         """Condition All Scales on Theta and Integrate Common Drift Uncertainty."""
-        omega_squared, eta = np.exp(theta * [2, 1])
-        fit = self._restricted_fit(omega_squared, eta)
+        omega, psi = np.exp(theta)
+        fit = self._restricted_fit(omega, psi)
         prior = self.prior
-        grid = (prior._years, prior._items)
-        base, common = prior._components(self._indices, grid)
         cross = solve_triangular(
-            fit.factor, omega_squared * (base + eta * common), lower=True
+            fit.factor, self._cross_covariance(omega, psi), lower=True
         )
         elapsed = prior.elapsed[prior._years]
         mean = elapsed * fit.drift + fit.residual @ cross
         remaining_drift = elapsed - fit.design @ cross
-        covariance = omega_squared * prior.covariance(eta) - cross.T @ cross
+        covariance = prior.covariance(omega, psi) - cross.T @ cross
         covariance += fit.variance * np.outer(remaining_drift, remaining_drift)
         return ConditionalScales(
             mean, covariance, fit.drift, fit.variance, prior.n_items
