@@ -1,0 +1,257 @@
+import numpy as np
+import pytest
+from scipy.stats import multivariate_normal, norm
+
+from polarization.estimators.walk import WalkModel, WalkPrior
+
+
+@pytest.fixture
+def surveys() -> tuple[np.ndarray, np.ndarray]:
+    years = np.array([1990, 1991, 1995, 1997])
+    correlations = np.array([np.eye(3) * (1 - r) + r for r in (0.1, -0.4, 0.8, 0.6)])
+    return years, correlations
+
+
+def _paths(
+    rng: np.random.Generator,
+    years: np.ndarray,
+    correlations: np.ndarray,
+    omega: float,
+    eta: float,
+    size: int,
+) -> np.ndarray:
+    q = correlations.shape[-1]
+    steps = []
+    for gap, matrix in zip(np.diff(years), correlations[:-1], strict=True):
+        drift = rng.normal(0.07, np.sqrt(eta / gap) * omega, (size, 1))
+        growth = rng.multivariate_normal(
+            np.zeros(q), matrix**2 * omega**2 / gap, size=size
+        )
+        steps.append(gap * (growth + drift))
+
+    return np.cumsum(steps, axis=0).transpose(1, 0, 2)
+
+
+def test_walk_covariance_matches_simulated_paths(
+    surveys: tuple[np.ndarray, np.ndarray],
+) -> None:
+    """Accumulate Independent Annualized Growth Across Unequal Gaps."""
+    years, correlations = surveys
+    paths = _paths(np.random.default_rng(32), years, correlations, 1.0, 0.7, 80000)
+    expected = WalkPrior(years, correlations).covariance(0.7)
+    empirical = np.cov(paths.reshape(len(paths), -1).T)
+    standard_error = np.sqrt(
+        (np.outer(expected.diagonal(), expected.diagonal()) + expected**2) / len(paths)
+    )
+    assert np.all(np.abs(empirical - expected) < 4.5 * standard_error)
+
+
+def test_clip_only_walk_kernel() -> None:
+    """Report the Original Eigenvalue and Clip the Outgoing Kernel."""
+    matrix = np.array([[1, 0.95, 0.95], [0.95, 1, 0], [0.95, 0, 1]])
+    correlations = np.stack([matrix, np.eye(3)])
+    prior = WalkPrior(np.array([0, 2]), correlations)
+    values = np.linalg.eigvalsh(matrix**2)
+    assert np.allclose(prior.min_eigenvalues, values[0])
+    assert np.allclose(np.linalg.eigvalsh(prior.covariance(0)), 2 * values.clip(min=0))
+    assert np.array_equal(correlations[0], matrix)
+
+
+def test_restricted_likelihood_matches_wide_prior(
+    surveys: tuple[np.ndarray, np.ndarray],
+) -> None:
+    """Remove the Wide Drift Prior Density From the Dense Gaussian Likelihood."""
+    years, correlations = surveys
+    t = np.array([3, 1, 2, 3])
+    j = np.array([2, 1, 0, 0])
+    observed = np.array([-0.2, 0.1, 0.4, 0.3])
+    sampling = 0.06 * np.eye(4) + 0.02
+    omega, eta = 0.37, 0.4
+    covariance = sampling.copy()
+    for step, gap in enumerate(np.diff(years)):
+        active = t > step
+        covariance += (
+            omega**2
+            * gap
+            * np.outer(active, active)
+            * (correlations[step][np.ix_(j, j)] ** 2 + eta)
+        )
+
+    drift_sd = 1000
+    elapsed = years[t] - years[0]
+    covariance += drift_sd**2 * np.outer(elapsed, elapsed)
+    expected = multivariate_normal.logpdf(observed, cov=covariance) - norm.logpdf(
+        0, scale=drift_sd
+    )
+    model = WalkModel(WalkPrior(years, correlations), observed, t, j, sampling)
+    assert model.log_likelihood(np.log([omega, eta])) == pytest.approx(
+        expected, abs=2e-6
+    )
+    assert model.log_posterior(np.log([omega, eta])) == pytest.approx(
+        expected + 2 * np.log(omega) + np.log(eta) - np.sqrt(eta), abs=2e-6
+    )
+
+
+def test_binary_scale_interval_coverage(surveys: tuple[np.ndarray, np.ndarray]) -> None:
+    """Cover an Unobserved Item Across Independent Surveys at Known Hyperparameters."""
+    years, correlations = surveys
+    rng = np.random.default_rng(213)
+    omega, eta = 0.24, 0.65
+    paths = _paths(rng, years, correlations, omega, eta, 3000)
+    t = np.array([3, 1, 2, 1])
+    j = np.array([0, 1, 0, 0])
+    sampling = 0.01 * np.eye(4) + 0.003
+    errors = rng.multivariate_normal(np.zeros(4), sampling, size=len(paths))
+    prior = WalkPrior(years, correlations)
+    covered = []
+    for path, error in zip(paths, errors, strict=True):
+        observed = path[t - 1, j] + error
+        model = WalkModel(prior, observed, t, j, sampling)
+        posterior = model.conditional(np.log([omega, eta]))
+        difference = path[:, 2] - posterior.mean[2::3]
+        covered.append(
+            np.abs(difference)
+            <= norm.ppf(0.95) * np.sqrt(posterior.covariance.diagonal()[2::3])
+        )
+
+    assert np.all(np.abs(np.mean(covered, axis=0) - 0.90) < 0.025)
+
+
+def test_draws_include_fixed_base_and_posterior_covariance(
+    surveys: tuple[np.ndarray, np.ndarray],
+) -> None:
+    """Sample the Joint Scale Posterior With an Exactly Fixed Base Year."""
+    years, correlations = surveys
+    model = WalkModel(
+        WalkPrior(years, correlations),
+        np.array([1.0]),
+        np.array([2]),
+        np.array([1]),
+        np.array([[0.1]]),
+    )
+    posterior = model.conditional(np.log([0.3, 0.7**2]))
+    draws = posterior.draw(np.random.default_rng(721), 40000)
+    stacked = draws[:, 1:].reshape(len(draws), -1)
+    assert np.all(draws[:, 0] == 0)
+    variances = posterior.covariance.diagonal()
+    mean_se = np.sqrt(variances / len(draws))
+    covariance_se = np.sqrt(
+        (np.outer(variances, variances) + posterior.covariance**2) / (len(draws) - 1)
+    )
+    assert np.all(np.abs(stacked.mean(axis=0) - posterior.mean) < 4.5 * mean_se)
+    assert np.all(
+        np.abs(np.cov(stacked.T) - posterior.covariance) < 4.5 * covariance_se
+    )
+    assert posterior.delta_mean == pytest.approx(1 / 5)
+    assert posterior.delta_variance == pytest.approx(
+        (0.1 + 5 * 0.3**2 * (1 + 0.7**2)) / 25
+    )
+
+
+@pytest.mark.slow
+def test_posterior_means_recover_walk_parameters() -> None:
+    """Recover Both Hyperparameters Across Replicated Noisy Surveys."""
+    rng = np.random.default_rng(214)
+    years = np.cumsum(rng.integers(1, 4, size=36))
+    q = 7
+    correlations = np.broadcast_to(0.8 * np.eye(q) + 0.2, (len(years), q, q))
+    prior = WalkPrior(years, correlations)
+    t, j = np.indices((len(years) - 1, q - 1)).reshape(2, -1)
+    sampling = 0.008 * np.eye(t.size) + 0.001
+    omega, eta = 0.3, 0.8
+    paths = _paths(rng, years, correlations, omega, eta, 24)
+    errors = rng.normal(scale=np.sqrt(0.008), size=(len(paths), t.size))
+    errors += rng.normal(scale=np.sqrt(0.001), size=(len(paths), 1))
+    means = []
+    for path, error in zip(paths, errors, strict=True):
+        model = WalkModel(prior, path[t, j] + error, t + 1, j, sampling)
+        means.append(
+            model.posterior(rng).hyperparameters.summaries()["mean"].to_numpy()
+        )
+
+    assert np.allclose(np.mean(means, axis=0), [omega, eta], rtol=0.15)
+
+
+def test_improper_dispersion_posterior(
+    surveys: tuple[np.ndarray, np.ndarray],
+) -> None:
+    """Reject Three Observations Under the Improper Scale Prior."""
+    years, correlations = surveys
+    t = np.arange(1, len(years))
+    model = WalkModel(
+        WalkPrior(years, correlations),
+        (years[t] - years[0]) * 0.15,
+        t,
+        np.zeros(t.size, dtype=int),
+        np.eye(t.size),
+    )
+    with pytest.raises(ValueError, match="Proper Dispersion Posterior"):
+        model.posterior(np.random.default_rng(0))
+
+
+def test_importance_posterior_matches_grid() -> None:
+    """Recover Grid Moments of Both Log Parameters and an Unobserved Scale."""
+    years = np.array([0, 1, 3, 5, 8])
+    q = 4
+    prior = WalkPrior(years, np.broadcast_to(0.5 + 0.5 * np.eye(q), (len(years), q, q)))
+    t, j = np.indices((4, 3)).reshape(2, -1)
+    indices = q * t + j
+    elapsed = years[t + 1]
+    observed = np.array(
+        [0.1, -0.1, 0.3, 0.3, 0.0, -0.2, 0.6, -0.3, 0.1, 0.5, 0.0, -0.4]
+    )
+    sampling = 0.006 * np.eye(t.size) + 0.002
+    model = WalkModel(prior, observed, t + 1, j, sampling)
+
+    # integrate a dense gaussian directly on a uniform log-coordinate grid.
+    log_omegas = np.linspace(-10, 2, 151)
+    log_etas = np.linspace(-16, 6, 166)
+    omega2 = np.exp(2 * log_omegas)
+    log_masses, moments = [], []
+
+    for log_eta in log_etas:
+        covariance = omega2[:, None, None] * prior.covariance(np.exp(log_eta))
+        total = covariance[:, indices[:, None], indices] + sampling
+        data = np.broadcast_to(
+            np.column_stack([elapsed, observed]).astype(float), (len(total), len(t), 2)
+        )
+        precision_design, precision_y = np.linalg.solve(total, data).transpose(2, 0, 1)
+        drift_variance = 1 / (precision_design @ elapsed)
+        drift = drift_variance * (precision_y @ elapsed)
+        log_like = (
+            np.log(drift_variance)
+            - 2
+            * np.log(np.linalg.cholesky(total).diagonal(axis1=1, axis2=2)).sum(axis=1)
+            - precision_y @ observed
+            + drift**2 / drift_variance
+        ) / 2
+        log_masses.extend(log_like + 2 * log_omegas + log_eta - np.exp(log_eta / 2))
+
+        cross = covariance[:, -1, indices]
+        remaining = years[-1] - (cross * precision_design).sum(axis=1)
+        mean = (cross * precision_y).sum(axis=1) + remaining * drift
+        variance = (
+            covariance[:, -1, -1]
+            - (cross * np.linalg.solve(total, cross[..., None])[..., 0]).sum(axis=1)
+            + remaining**2 * drift_variance
+        )
+        moments.extend(
+            np.column_stack(
+                [log_omegas, np.full(len(total), log_eta), mean, mean**2 + variance]
+            )
+        )
+
+    mass = np.exp(log_masses - np.max(log_masses))
+    grid = np.array(moments)
+    expected = np.average(grid[:, :3], axis=0, weights=mass)
+    second = np.column_stack([grid[:, :2] ** 2, grid[:, 3]])
+    expected_sd = np.sqrt(np.average(second, axis=0, weights=mass) - expected**2)
+
+    rng = np.random.default_rng(329)
+    posterior = model.posterior(rng, 16000)
+    hyper = posterior.hyperparameters
+    mean_theta = hyper.weights @ hyper.draws
+    sd_theta = np.sqrt(hyper.weights @ (hyper.draws - mean_theta) ** 2)
+    s = posterior.draw(rng, 32000, components=1024)[:, -1, -1]
+    assert np.all(np.abs(np.r_[mean_theta, s.mean()] - expected) < 0.04 * expected_sd)
+    assert np.allclose(np.r_[sd_theta, s.std()], expected_sd, rtol=0.04)
