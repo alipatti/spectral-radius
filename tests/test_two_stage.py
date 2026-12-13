@@ -41,10 +41,31 @@ def test_estimand_summaries() -> None:
     assert frame.select(
         ((pl.col("p05") <= pl.col("p50")) & (pl.col("p50") <= pl.col("p95"))).all()
     ).item()
-    fixed = frame.filter(
-        (pl.col("year") == truth.years[0]) | (pl.col("estimand") == "concentration")
+    base = frame.filter(year=truth.years[0])
+    fixed = base.filter(estimand="trace")
+    assert fixed["p05"].item() == fixed["p95"].item() == len(truth.items)
+    uncertain = base.filter(pl.col("estimand").is_in(["squared_norm", "concentration"]))
+    assert (uncertain["p05"] < uncertain["p95"]).all()
+
+
+def test_joint_kernel_draws() -> None:
+    """Use Shared Cluster Multipliers and Center Each Squared Pair at Its Kernel."""
+    survey, _ = simulate(
+        SimulationConfig((1, 2), {"a": 2, "b": 3, "c": 4}, 240, clustered=True)
     )
-    assert (fixed["p05"] == fixed["p95"]).all()
+    stage = fit_first_stage(survey)
+    year = 1
+    a, b = np.triu_indices(3, 1)
+    z = stage.cluster_influences[year]
+    rho = stage.correlations[year, a, b]
+    variance = (z**2).sum(axis=0)
+    assert np.allclose(stage.kernels[year, a, b], rho**2 - variance)
+    multipliers = np.random.default_rng(13).standard_normal((24, len(z)))
+    draws = stage.draw_kernels(year, np.random.default_rng(13), 24)
+    expected = (rho + multipliers @ z) ** 2 - 2 * variance
+    assert np.allclose(draws[:, a, b], expected)
+    assert np.array_equal(draws, draws.transpose(0, 2, 1))
+    assert (draws.diagonal(axis1=1, axis2=2) == 1).all()
 
 
 def test_null_correlation_stops_fit() -> None:
@@ -147,15 +168,12 @@ def test_posterior_mean_recovery(
 
 
 @pytest.mark.slow
-@pytest.mark.parametrize("target", ["binary", "norm"])
-def test_post_base_coverage(replications: pl.DataFrame, target: str) -> None:
-    """Cover Post-Base Truth With Approximately Nominal Frequency."""
+@pytest.mark.parametrize("target", ["binary", "norm", "base"])
+def test_interval_coverage(replications: pl.DataFrame, target: str) -> None:
+    """Cover Simulated Truth With Approximately Nominal Frequency."""
     rates = replications[target].to_numpy()
     print(
         f"{target} n={len(rates)} coverage={rates.mean():.6f} mcse={rates.std(ddof=1) / np.sqrt(len(rates)):.6f}"
     )
-
-    if target == "norm":
-        print(f"base norm coverage={replications['base'].mean()}")
 
     assert 0.80 <= rates.mean() <= 0.98

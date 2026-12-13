@@ -11,7 +11,7 @@ def test_functionals_factor_dense_norm() -> None:
     correlations = np.stack((correlations, np.eye(3)))
     scales = np.exp(log_scales / 2)
     covariance = scales[..., :, None] * correlations * scales[..., None, :]
-    result = estimands(log_scales, correlations)
+    result = estimands(log_scales, correlations**2)
     assert np.allclose(result.trace, np.trace(covariance, axis1=-2, axis2=-1))
     assert np.allclose(
         result.concentration,

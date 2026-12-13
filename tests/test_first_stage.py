@@ -16,12 +16,14 @@ from polarization.data.simulated import (
 )
 from polarization.data.survey import Survey
 from polarization.estimators.correlations import (
+    _cell_influences,
     _fit_batch,
     _Rectangles,
     correlation_array,
     fit_correlations,
 )
-from polarization.estimators.sampling import sampling_covariance
+from polarization.estimators.first_stage import fit_first_stage
+from polarization.estimators.sampling import sampling_covariance, stratified_totals
 from polarization.estimators.thresholds import (
     ThresholdFit,
     _fit_item,
@@ -328,3 +330,71 @@ def test_uninformative_correlation() -> None:
     """Mark a Constant Item's Correlation as Unidentified."""
     counts = np.array([[[12.0, 17.0], [0.0, 0.0]]])
     assert np.isnan(_fit_batch(counts, np.array([[np.inf]]), np.array([[0.2]]))[0])
+
+
+def test_singleton_strata() -> None:
+    """Keep Uncentered Products for Singleton Strata."""
+    totals = np.array([[1.0, 2.0], [3.0, 4.0]])
+    adjusted = stratified_totals(totals, np.arange(2))
+    assert np.array_equal(adjusted.T @ adjusted, totals.T @ totals)
+
+
+def test_stratum_shift() -> None:
+    """Remove Stratum Shifts and Apply the Finite-Sample Factor."""
+    totals = np.array([[1.0, 2.0], [3.0, 5.0], [7.0, 1.0]])
+    strata = np.array([None, None, "singleton"])
+    expected = np.vstack(
+        ((totals[:2] - totals[:2].mean(axis=0)) * np.sqrt(2), totals[2])
+    )
+    totals[:2] += [4, 9]
+    order = [1, 2, 0]
+    assert np.allclose(stratified_totals(totals[order], strata[order]), expected[order])
+
+
+@pytest.mark.slow
+def test_correlation_variance_calibration() -> None:
+    """Recover Pair Sampling Variance and Reduce Squared-Correlation Bias."""
+    config = SimulationConfig(
+        (1, 2, 4),
+        {"a": 2, "b": 3, "c": 4},
+        1200,
+        missing_rate=0.15,
+        clustered=True,
+        seed=33,
+    )
+    truth = draw_parameters(config)
+    rng = np.random.default_rng(133)
+    a, b = np.triu_indices(3, 1)
+    rho, variance, kernels = [], [], []
+
+    for _ in range(160):
+        stage = fit_first_stage(simulate_responses(truth, config, rng))
+        rho.append(stage.correlations[:, a, b])
+        variance.append(stage.pairs["variance"].to_numpy())
+        kernels.append(stage.kernels[:, a, b])
+
+    empirical = np.var(rho, axis=0, ddof=1).mean()
+    average = np.mean(variance)
+    target = truth.R[:, a, b] ** 2
+    raw_bias = (np.square(rho) - target).mean()
+    corrected_bias = (kernels - target).mean()
+    print(
+        f"mean v={average:.7f} empirical variance={empirical:.7f} raw bias={raw_bias:.7f} corrected bias={corrected_bias:.7f}"
+    )
+    assert abs(average / empirical - 1) < 0.15
+    assert abs(corrected_bias) < abs(raw_bias)
+
+
+def test_binary_cell_influences() -> None:
+    """Include the Correlation Prior Only in the Observed Information."""
+    counts = np.array([[[10.0, 20.0], [15.0, 25.0]]])
+    rho = np.array([0.75])
+    signs = np.array([[1.0, -1.0], [-1.0, 1.0]])
+    masses = 0.25 + signs * np.arcsin(rho[0]) / (2 * np.pi)
+    score = signs / (2 * np.pi * np.sqrt(1 - rho[0] ** 2) * masses)
+    curvature = score**2 - rho[0] / (1 - rho[0] ** 2) * score
+    information = (counts * curvature).sum() + 2 * (1 + rho[0] ** 2) / (
+        1 - rho[0] ** 2
+    ) ** 2
+    cut = np.zeros((1, 1))
+    assert np.allclose(_cell_influences(counts, cut, cut, rho)[0], score / information)

@@ -185,8 +185,30 @@ def _fit_batch(counts: np.ndarray, a: np.ndarray, b: np.ndarray) -> np.ndarray:
     return np.where(identified, result, np.nan)
 
 
-def fit_correlations(margins: pl.DataFrame, thresholds: ThresholdFit) -> pl.DataFrame:
-    """Fit Each Fielded Pair With Its Invariant Standardized Thresholds."""
+def _cell_influences(
+    tables: np.ndarray, a: np.ndarray, b: np.ndarray, rho: np.ndarray
+) -> np.ndarray:
+    # differentiate log masses in batches, including occupied tail cells
+    rectangles = _Rectangles(a, b)
+    occupied = tables > 0
+    step = 0.0001 * (1 - abs(rho))
+
+    def logs(r: np.ndarray) -> np.ndarray:
+        return np.where(occupied, rectangles.log_mass(r, occupied), 0)
+
+    center, right, left = logs(rho), logs(rho + step), logs(rho - step)
+    score = (right - left) / (2 * step[:, None, None])
+    curvature = ((center - left) + (center - right)) / step[:, None, None] ** 2
+    information = (tables * curvature).sum(axis=(1, 2)) + 2 * (1 + rho**2) / (
+        1 - rho**2
+    ) ** 2
+    return score / information[:, None, None]
+
+
+def fit_correlations(
+    margins: pl.DataFrame, thresholds: ThresholdFit, *, influences: bool = False
+) -> pl.DataFrame:
+    """Fit Pair Correlations and Optionally Return Cell Influences in Row-Major Order."""
     key_schema = {"year": pl.Int64, "item_a": pl.String, "item_b": pl.String}
     keys = list(key_schema)
     cuts = thresholds.standardized.sort("cut").group_by("year", "item").agg("a")
@@ -215,6 +237,8 @@ def fit_correlations(margins: pl.DataFrame, thresholds: ThresholdFit) -> pl.Data
     )
     result = np.full(len(grid), np.nan)
 
+    cell_scores: list[list[float] | None] = [None] * len(grid)
+
     for (na, nb), group in batches.partition_by("na", "nb", as_dict=True).items():
         for batch in group.iter_slices(1024):
             a = np.array(batch["a"].to_list())
@@ -226,12 +250,30 @@ def fit_correlations(margins: pl.DataFrame, thresholds: ThresholdFit) -> pl.Data
                 batch["response_a"].explode(empty_as_null=False).to_numpy() - 1,
                 batch["response_b"].explode(empty_as_null=False).to_numpy() - 1,
             ] = batch["weight"].explode(empty_as_null=False).to_numpy()
-            result[batch["pair"].to_numpy()] = _fit_batch(tables, a, b)
+            indices = batch["pair"].to_numpy()
+            rho = _fit_batch(tables, a, b)
+            result[indices] = rho
+
+            if influences:
+                valid = np.isfinite(rho)
+                scores = _cell_influences(tables[valid], a[valid], b[valid], rho[valid])
+
+                for index, cells_for_pair in zip(indices[valid], scores, strict=True):
+                    cell_scores[index] = cells_for_pair.ravel().tolist()
+
+    extra = []
+
+    if influences:
+        grid = grid.with_columns(
+            influence=pl.Series(cell_scores, dtype=pl.List(pl.Float64)),
+            width=pl.col("b").list.len() + 1,
+        )
+        extra = ["influence", "width"]
 
     return (
         grid.with_columns(rho=pl.Series(result, nan_to_null=True))
         .join(counts.select("pair", "n"), on="pair", how="left", validate="1:1")
-        .select(*keys, "rho", n=pl.col("n").fill_null(0))
+        .select(*keys, "rho", *extra, n=pl.col("n").fill_null(0))
         .sort(keys)
     )
 

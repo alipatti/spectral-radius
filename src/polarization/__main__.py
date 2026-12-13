@@ -19,8 +19,9 @@ def main() -> None:
     stage.thresholds.scales.write_csv(output / "scales.csv")
     pl.DataFrame(
         {
-            "departure_year": stage.years[:-1],
+            "year": stage.years,
             "minimum_eigenvalue": fit.min_eigenvalues,
+            "projection_distance": fit.projection_distances,
         }
     ).write_csv(output / "kernels.csv")
     hyper = fit.hyperparameters

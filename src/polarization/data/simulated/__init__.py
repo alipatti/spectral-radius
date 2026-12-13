@@ -171,11 +171,13 @@ def simulate_responses(
             }
         ).with_columns(
             year=pl.lit(year, pl.Int64),
-            stratum=pl.lit(None, pl.String),
             psu=pl.Series(rng.permutation(ids) // 20).cast(pl.String)
             if config.clustered
             else pl.lit(None, pl.String),
             form=pl.lit(None, pl.String),
+        )
+        people = people.with_columns(
+            stratum=(pl.col("psu").cast(pl.Int64) // 3).cast(pl.String)
         )
         respondents.append(
             people.select("year", "respondent_id", "weight", "stratum", "psu", "form")

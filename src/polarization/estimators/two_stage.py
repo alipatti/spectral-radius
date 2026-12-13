@@ -29,6 +29,10 @@ class TwoStageFit:
     def min_eigenvalues(self) -> np.ndarray:
         return self.posterior.model.prior.min_eigenvalues
 
+    @property
+    def projection_distances(self) -> np.ndarray:
+        return self.posterior.model.prior.projection_distances
+
     def summaries(
         self,
         rng: np.random.Generator,
@@ -38,25 +42,29 @@ class TwoStageFit:
     ) -> pl.DataFrame:
         """Summarize Yearly Estimands Over Posterior Paths and Mixture Components."""
         paths = self.posterior.draw(rng, size, components=components)
-        draws = estimands(paths, self.first_stage.correlations)
-        frames = []
+        stage = self.first_stage
+        rows = []
 
-        for field in fields(draws):
-            values = np.broadcast_to(getattr(draws, field.name), paths.shape[:2])
-            p05, p50, p95 = np.quantile(values, [0.05, 0.5, 0.95], axis=0)
-            frames.append(
-                pl.DataFrame(
-                    {
-                        "year": self.first_stage.years,
-                        "estimand": field.name,
-                        "p05": p05,
-                        "p50": p50,
-                        "p95": p95,
-                    }
-                )
-            )
+        for t, year in enumerate(stage.years):
+            samples: dict[str, list[np.ndarray]] = {}
 
-        return pl.concat(frames).sort("year", "estimand")
+            for start in range(0, size, 128):
+                chunk = paths[start : start + 128, t]
+                kernels = stage.draw_kernels(t, rng, len(chunk))
+                draws = estimands(chunk, kernels)
+
+                for field in fields(draws):
+                    samples.setdefault(field.name, []).append(
+                        getattr(draws, field.name)
+                    )
+
+            for name, chunks in samples.items():
+                p05, p50, p95 = np.quantile(np.concatenate(chunks), [0.05, 0.5, 0.95])
+                rows.append((year, name, p05, p50, p95))
+
+        return pl.DataFrame(
+            rows, schema=["year", "estimand", "p05", "p50", "p95"], orient="row"
+        ).sort("year", "estimand")
 
 
 def fit_walk(
@@ -67,7 +75,7 @@ def fit_walk(
 ) -> TwoStageFit:
     """Condition the Scale Walk on a Fitted First Stage."""
     scales = first_stage.scales
-    prior = WalkPrior(first_stage.years, first_stage.correlations)
+    prior = WalkPrior(first_stage.years, first_stage.kernels)
     model = WalkModel(
         prior,
         scales["s"].to_numpy(),

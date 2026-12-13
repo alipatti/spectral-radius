@@ -8,6 +8,7 @@ from polarization.estimators.walk import (
     WalkModel,
     WalkPosterior,
     WalkPrior,
+    nearest_correlation,
 )
 
 
@@ -44,7 +45,7 @@ def test_walk_covariance_matches_simulated_paths(
     """Accumulate Independent Annualized Growth Across Unequal Gaps."""
     years, correlations = surveys
     paths = _paths(np.random.default_rng(32), years, correlations, 1.0, 0.7, 80000)
-    expected = WalkPrior(years, correlations).covariance(1.0, 0.7)
+    expected = WalkPrior(years, correlations**2).covariance(1.0, 0.7)
     empirical = np.cov(paths.reshape(len(paths), -1).T)
     standard_error = np.sqrt(
         (np.outer(expected.diagonal(), expected.diagonal()) + expected**2) / len(paths)
@@ -52,17 +53,29 @@ def test_walk_covariance_matches_simulated_paths(
     assert np.all(np.abs(empirical - expected) < 4.5 * standard_error)
 
 
-def test_clip_only_walk_kernel() -> None:
-    """Report the Original Eigenvalue and Clip the Outgoing Kernel."""
+def test_project_walk_kernel() -> None:
+    """Find a Feasible Kernel Closer Than Clipping and Rescaling."""
     matrix = np.array([[1, 0.95, 0.95], [0.95, 1, 0], [0.95, 0, 1]])
-    correlations = np.stack([matrix, np.eye(3)])
-    prior = WalkPrior(np.array([0, 2]), correlations)
-    values = np.linalg.eigvalsh(matrix**2)
-    assert np.allclose(prior.min_eigenvalues, values[0])
+    kernels = np.stack([matrix, np.eye(3)])
+    prior = WalkPrior(np.array([0, 2]), kernels)
+    projected = prior.covariance(1, 0) / 2
+    values, vectors = np.linalg.eigh(matrix)
+    clipped = (vectors * values.clip(min=0)) @ vectors.T
+    sd = np.sqrt(clipped.diagonal())
+    rescaled = clipped / np.outer(sd, sd)
+    assert np.allclose(projected.diagonal(), 1)
+    assert np.linalg.eigvalsh(projected)[0] >= -1e-12
+    assert np.linalg.norm(projected - matrix) <= np.linalg.norm(rescaled - matrix)
+    assert np.allclose(prior.min_eigenvalues, [values[0], 1])
     assert np.allclose(
-        np.linalg.eigvalsh(prior.covariance(1, 0)), 2 * values.clip(min=0)
+        prior.projection_distances, [np.linalg.norm(projected - matrix), 0]
     )
-    assert np.array_equal(correlations[0], matrix)
+
+
+def test_valid_kernel_unchanged() -> None:
+    """Preserve a Valid Correlation Matrix."""
+    kernel = np.array([[1.0, -0.3], [-0.3, 1.0]])
+    assert np.array_equal(nearest_correlation(kernel), kernel)
 
 
 def test_restricted_likelihood_matches_wide_prior(
@@ -90,7 +103,7 @@ def test_restricted_likelihood_matches_wide_prior(
     expected = multivariate_normal.logpdf(observed, cov=covariance) - norm.logpdf(
         0, scale=drift_sd
     )
-    model = WalkModel(WalkPrior(years, correlations), observed, t, j, sampling)
+    model = WalkModel(WalkPrior(years, correlations**2), observed, t, j, sampling)
     assert model.log_likelihood(np.log([omega, psi])) == pytest.approx(
         expected, abs=2e-6
     )
@@ -109,7 +122,7 @@ def test_binary_scale_interval_coverage(surveys: tuple[np.ndarray, np.ndarray]) 
     j = np.array([0, 1, 0, 0])
     sampling = 0.01 * np.eye(4) + 0.003
     errors = rng.multivariate_normal(np.zeros(4), sampling, size=len(paths))
-    prior = WalkPrior(years, correlations)
+    prior = WalkPrior(years, correlations**2)
     covered = []
     for path, error in zip(paths, errors, strict=True):
         observed = path[t - 1, j] + error
@@ -133,7 +146,7 @@ def test_draws_include_fixed_base_and_posterior_covariance(
     """Sample the Joint Scale Posterior With an Exactly Fixed Base Year."""
     years, correlations = surveys
     model = WalkModel(
-        WalkPrior(years, correlations),
+        WalkPrior(years, correlations**2),
         np.array([1.0]),
         np.array([2]),
         np.array([1]),
@@ -169,7 +182,7 @@ def test_posterior_means_recover_walk_parameters() -> None:
     years = np.cumsum(rng.integers(1, 4, size=36))
     q = 7
     correlations = np.broadcast_to(0.8 * np.eye(q) + 0.2, (len(years), q, q))
-    prior = WalkPrior(years, correlations)
+    prior = WalkPrior(years, correlations**2)
     t, j = np.indices((len(years) - 1, q - 1)).reshape(2, -1)
     sampling = 0.008 * np.eye(t.size) + 0.001
     omega, psi = 0.3, 0.3 * np.sqrt(0.8)
@@ -199,7 +212,7 @@ def test_improper_dispersion_posterior(
     years, correlations = surveys
     t = np.arange(1, len(years))
     model = WalkModel(
-        WalkPrior(years, correlations),
+        WalkPrior(years, correlations**2),
         (years[t] - years[0]) * 0.15,
         t,
         np.zeros(t.size, dtype=int),

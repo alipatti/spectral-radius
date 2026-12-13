@@ -11,10 +11,9 @@ class Estimands:
     reinforcement: np.ndarray
 
 
-def estimands(log_scales: np.ndarray, correlations: np.ndarray) -> Estimands:
+def estimands(log_scales: np.ndarray, kernel: np.ndarray) -> Estimands:
     """Compute Covariance Functionals Along the Final Item Axis."""
     variances = np.exp(log_scales)
-    kernel = np.square(correlations)
     squared_norm = np.einsum(
         "...i,...ij,...j->...", variances, kernel, variances, optimize=True
     )

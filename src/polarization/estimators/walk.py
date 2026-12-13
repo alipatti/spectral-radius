@@ -12,28 +12,53 @@ from scipy.special import logsumexp
 from scipy.stats import multivariate_t
 
 
+def nearest_correlation(matrix: np.ndarray) -> np.ndarray:
+    """Project a Symmetric Matrix Onto Correlation Matrices in Frobenius Norm."""
+    if np.all(matrix.diagonal() == 1) and np.linalg.eigvalsh(matrix)[0] >= 0:
+        return matrix.copy()
+
+    current = matrix
+    correction = np.zeros_like(matrix)
+    tolerance = 1e-13 * max(1, np.linalg.norm(matrix))
+
+    while True:
+        residual = current - correction
+        values, vectors = np.linalg.eigh(residual)
+        positive = (vectors * values.clip(min=0)) @ vectors.T
+        correction = positive - residual
+        current = positive.copy()
+        np.fill_diagonal(current, 1)
+
+        if np.linalg.norm(current - positive) <= tolerance:
+            # congruence restores the diagonal while preserving semidefiniteness
+            sd = np.sqrt(positive.diagonal())
+            return positive / np.outer(sd, sd)
+
+
 class WalkPrior:
     """Accumulate Gap-Weighted Kernels in Survey Order."""
 
-    def __init__(self, years: np.ndarray, correlations: np.ndarray) -> None:
+    def __init__(self, years: np.ndarray, kernels: np.ndarray) -> None:
         gaps = np.diff(years)
 
         if np.any(gaps <= 0):
             raise ValueError("Supply Survey Years in Strictly Increasing Order")
 
         self.elapsed = np.asarray(years[1:] - years[0], dtype=float)
-        self.n_items = correlations.shape[1]
-        kernels = np.square(correlations[:-1], dtype=float)
-        values, vectors = np.linalg.eigh(kernels)
-        self.min_eigenvalues = values[:, 0].copy()
-        for t in np.flatnonzero(self.min_eigenvalues < 0):
-            kernels[t] = (vectors[t] * values[t].clip(min=0)) @ vectors[t].T
+        self.n_items = kernels.shape[1]
+        self.min_eigenvalues = np.linalg.eigvalsh(kernels)[:, 0]
+        projected = kernels.astype(float, copy=True)
 
+        for t in np.flatnonzero(self.min_eigenvalues < 0):
+            projected[t] = nearest_correlation(kernels[t])
+
+        self.projection_distances = np.linalg.norm(projected - kernels, axis=(1, 2))
+        values, vectors = np.linalg.eigh(projected[:-1])
         self._step_roots = (
             vectors * np.sqrt(gaps[:, None] * values.clip(min=0))[:, None, :]
         )
         self._sqrt_gaps = np.sqrt(gaps)
-        self._cumulative = np.cumsum(gaps[:, None, None] * kernels, axis=0)
+        self._cumulative = np.cumsum(gaps[:, None, None] * projected[:-1], axis=0)
         self._years, self._items = np.indices((gaps.size, self.n_items)).reshape(2, -1)
 
     def _components(

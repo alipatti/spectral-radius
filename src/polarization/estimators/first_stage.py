@@ -6,7 +6,11 @@ import polars as pl
 from polarization.data.margins import pairwise_margins
 from polarization.data.survey import Survey
 from polarization.estimators.correlations import correlation_array, fit_correlations
-from polarization.estimators.sampling import sampling_covariance
+from polarization.estimators.sampling import (
+    cluster_membership,
+    correlation_influences,
+    sampling_covariance,
+)
 from polarization.estimators.thresholds import ThresholdFit, fit_thresholds
 
 
@@ -19,9 +23,24 @@ class FirstStage:
     thresholds: ThresholdFit
     pairs: pl.DataFrame
     correlations: np.ndarray
+    kernels: np.ndarray
+    cluster_influences: tuple[np.ndarray, ...]
+    """Stratified Cluster Totals in Upper-Triangle Pair Order for Each Year."""
     scales: pl.DataFrame
     """Index Both Covariance Axes by These Observed (Year, Item) Rows."""
     covariance: np.ndarray
+
+    def draw_kernels(self, t: int, rng: np.random.Generator, size: int) -> np.ndarray:
+        """Draw Joint Multiplier Kernels for the Year at Index T."""
+        a, b = np.triu_indices(len(self.items), 1)
+        influence = self.cluster_influences[t]
+        rho = self.correlations[t, a, b]
+        variance = self.pairs["variance"].slice(t * len(a), len(a)).to_numpy()
+        delta = rng.standard_normal((size, len(influence))) @ influence
+        pairs = (rho + delta) ** 2 - 2 * variance
+        draws = np.broadcast_to(self.kernels[t], (size, *self.kernels[t].shape)).copy()
+        draws[:, a, b] = draws[:, b, a] = pairs
+        return draws
 
 
 def _reject_keys(keys: pl.DataFrame, problem: str) -> None:
@@ -47,7 +66,7 @@ def fit_first_stage(survey: Survey) -> FirstStage:
     _reject_keys(missing, "Missing Item-Year Keys")
 
     thresholds = fit_thresholds(survey)
-    pairs = fit_correlations(pairwise_margins(survey), thresholds)
+    pairs = fit_correlations(pairwise_margins(survey), thresholds, influences=True)
     keys = ["year", "item_a", "item_b"]
     _reject_keys(pairs.filter(n=0).select(keys), "Pairs Without Joint Respondents")
     _reject_keys(
@@ -55,7 +74,17 @@ def fit_first_stage(survey: Survey) -> FirstStage:
     )
     names = tuple(items)
     correlations = correlation_array(pairs, names, years.to_list())
-    sampling = sampling_covariance(survey, thresholds)
+    people = cluster_membership(survey)
+    influences = correlation_influences(survey, people, pairs, names, years.to_list())
+    variance = np.stack([np.einsum("cp,cp->p", z, z) for z in influences])
+    pairs = pairs.drop("influence", "width").with_columns(
+        variance=pl.Series(variance.ravel())
+    )
+    kernels = correlations**2
+    a, b = np.triu_indices(len(names), 1)
+    kernels[:, a, b] -= variance
+    kernels[:, b, a] = kernels[:, a, b]
+    sampling = sampling_covariance(survey, thresholds, people)
     scales = sampling.index.join(
         thresholds.scales.select("year", "item", "s"),
         on=["year", "item"],
@@ -69,6 +98,8 @@ def fit_first_stage(survey: Survey) -> FirstStage:
         thresholds,
         pairs,
         correlations,
+        kernels,
+        influences,
         scales.filter(observed),
         sampling.covariance[np.ix_(observed, observed)],
     )
