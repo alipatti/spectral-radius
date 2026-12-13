@@ -4,7 +4,8 @@ import pytest
 
 from polarization.data.simulated import SimulationConfig, simulate
 from polarization.data.survey import Survey
-from polarization.estimators.two_stage import NullCorrelations, fit_two_stage
+from polarization.estimators.first_stage import fit_first_stage
+from polarization.estimators.two_stage import fit_two_stage, fit_walk
 
 
 def test_estimand_summaries() -> None:
@@ -18,7 +19,9 @@ def test_estimand_summaries() -> None:
             clustered=True,
         )
     )
-    fit = fit_two_stage(survey)
+    first = fit_first_stage(survey)
+    fit = fit_walk(first, np.random.default_rng(1988))
+    assert fit.first_stage is first
     hyper = fit.hyperparameters
     assert hyper.draws.shape == (len(hyper.weights), 2)
     assert hyper.weights.sum() == pytest.approx(1)
@@ -26,8 +29,8 @@ def test_estimand_summaries() -> None:
     assert hyper.summaries()["mean"].to_list() == pytest.approx(
         hyper.weights @ np.exp(hyper.draws)
     )
-    frame = fit.summaries(np.random.default_rng(42), 200)
-    assert frame.columns == ["year", "estimand", "mean", "sd", "p05", "p50", "p95"]
+    frame = fit.summaries(np.random.default_rng(42), 200, components=20)
+    assert frame.columns == ["year", "estimand", "p05", "p50", "p95"]
     assert set(frame.select("year", "estimand").iter_rows()) == {
         (year, name)
         for year in truth.years
@@ -41,7 +44,7 @@ def test_estimand_summaries() -> None:
     fixed = frame.filter(
         (pl.col("year") == truth.years[0]) | (pl.col("estimand") == "concentration")
     )
-    assert (fixed["sd"] == 0).all()
+    assert (fixed["p05"] == fixed["p95"]).all()
 
 
 def test_null_correlation_stops_fit() -> None:
@@ -58,12 +61,24 @@ def test_null_correlation_stops_fit() -> None:
         | ((pl.col("item") == "a") == (pl.col("respondent_id") < 50))
     )
 
-    with pytest.raises(NullCorrelations) as error:
+    with pytest.raises(
+        ValueError, match=r"1 Pairs Without Joint Respondents.*\(2002, 'a', 'b'\)"
+    ):
         fit_two_stage(Survey(survey.respondents, survey.items, responses))
 
-    assert error.value.pairs.select("year", "item_a", "item_b", "n").rows() == [
-        (2002, "a", "b", 0)
-    ]
+
+def test_unfielded_item_stops_fit() -> None:
+    """Identify a Missing Item-Year Before Fitting Its Margins."""
+    survey, _ = simulate(
+        SimulationConfig((2000, 2001, 2002), {"a": 2, "b": 3, "c": 4}, 100)
+    )
+    keep = (pl.col("year") != 2002) | (pl.col("item") != "b")
+    unbalanced = Survey(
+        survey.respondents, survey.items.filter(keep), survey.responses.filter(keep)
+    )
+
+    with pytest.raises(ValueError, match=r"1 Missing Item-Year Keys.*\(2002, 'b'\)"):
+        fit_first_stage(unbalanced)
 
 
 @pytest.fixture(scope="module")
@@ -79,7 +94,7 @@ def replications() -> pl.DataFrame:
                 items=items,
                 respondents_per_year=2500,
                 omega=0.08,
-                eta=0.7,
+                psi=0.08 * np.sqrt(0.7),
                 seed=seed,
             )
         )
@@ -102,7 +117,7 @@ def replications() -> pl.DataFrame:
         rows.append(
             (
                 means[0] - truth.omega,
-                means[1] - truth.eta,
+                means[1] - truth.psi,
                 covered[:, binary].mean(),
                 hits[1:].mean(),
                 hits[0],
@@ -110,13 +125,15 @@ def replications() -> pl.DataFrame:
         )
 
     return pl.DataFrame(
-        rows, schema=["omega_bias", "eta_bias", "binary", "norm", "base"], orient="row"
+        rows, schema=["omega_bias", "psi_bias", "binary", "norm", "base"], orient="row"
     )
 
 
 @pytest.mark.slow
 @pytest.mark.parametrize(
-    ("parameter", "tolerance"), [("omega_bias", 0.016), ("eta_bias", 0.35)]
+    ("parameter", "tolerance"),
+    # express the original upper tolerance for eta in psi units at the generating omega
+    [("omega_bias", 0.016), ("psi_bias", 0.08 * (np.sqrt(1.05) - np.sqrt(0.7)))],
 )
 def test_posterior_mean_recovery(
     replications: pl.DataFrame, parameter: str, tolerance: float

@@ -7,7 +7,13 @@ from scipy.special import ndtr
 from scipy.stats import multivariate_normal
 
 from polarization.data.margins import pairwise_margins, univariate_margins
-from polarization.data.simulated import SimulationConfig, Truth, simulate
+from polarization.data.simulated import (
+    SimulationConfig,
+    Truth,
+    draw_parameters,
+    simulate,
+    simulate_responses,
+)
 from polarization.data.survey import Survey
 from polarization.estimators.correlations import (
     _fit_batch,
@@ -177,39 +183,39 @@ def test_invariance_deviance(recovery: tuple[Survey, Truth, ThresholdFit]) -> No
 
 @pytest.fixture(scope="module")
 def monte_carlo() -> tuple[np.ndarray, np.ndarray]:
-    """Partition Independent Cross-Sections Into Replicates With Common Truth."""
+    """Draw Independent Clustered Samples at Fixed Parameters."""
     n = 1200
-    source, truth = simulate(
-        SimulationConfig(
-            (1, 2, 4),
-            {"a": 3, "b": 4},
-            300 * n,
-            missing_rate=0.1,
-            clustered=True,
-            seed=33,
-        )
+    config = SimulationConfig(
+        (1, 2, 4),
+        {"a": 3, "b": 4},
+        n,
+        missing_rate=0.1,
+        clustered=True,
+        seed=33,
     )
-    replicate = (pl.col("respondent_id") // n).alias("replicate")
-    roster = source.respondents.with_columns(
-        replicate, psu=(pl.col("respondent_id") // 10).cast(pl.String)
-    )
-    people = roster.partition_by("replicate", as_dict=True, include_key=False)
-    answers = source.responses.with_columns(replicate).partition_by(
-        "replicate", as_dict=True, include_key=False
-    )
+    truth = draw_parameters(config)
+    rng = np.random.default_rng(33)
     errors, variances = [], []
 
     def twins(frame: pl.DataFrame) -> pl.DataFrame:
-        # two identical respondents per household induce within-psu dependence
-        return pl.concat([frame, frame.with_columns(pl.col("respondent_id") + 300 * n)])
+        # identical respondents within each psu induce within-cluster dependence
+        return pl.concat(
+            [
+                frame,
+                frame.with_columns(pl.col("respondent_id") + n),
+            ]
+        )
 
-    for key, respondents in people.items():
-        survey = Survey(twins(respondents), source.items, twins(answers[key]))
+    for _ in range(300):
+        sample = simulate_responses(truth, config, rng)
+        survey = Survey(
+            twins(sample.respondents), sample.items, twins(sample.responses)
+        )
         fit = fit_thresholds(survey)
         sampling = sampling_covariance(survey, fit)
-        scales = sampling.index.join(fit.scales, on=["year", "item"], validate="1:1")[
-            "s"
-        ]
+        scales = sampling.index.join(
+            fit.scales, on=["year", "item"], validate="1:1", maintain_order="left"
+        )["s"]
         errors.append(scales.to_numpy() - truth.s[1:].ravel())
         variances.append(sampling.covariance)
 
@@ -222,10 +228,10 @@ def test_sampling_covariance(monte_carlo: tuple[np.ndarray, np.ndarray]) -> None
     errors, variances = monte_carlo
     empirical = np.cov(errors.T)
     expected = variances.mean(axis=0)
-    mc_se = np.sqrt(
-        (np.outer(expected.diagonal(), expected.diagonal()) + expected**2)
-        / (len(errors) - 1)
-    )
+    # empirical standard error of each covariance entry, robust to heavy tails
+    centered = errors - errors.mean(axis=0)
+    products = centered[:, :, None] * centered[:, None, :]
+    mc_se = products.std(axis=0, ddof=1) / np.sqrt(len(errors))
     assert np.all(abs(empirical - expected) < 3.5 * mc_se)
 
 
