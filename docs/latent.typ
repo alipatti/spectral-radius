@@ -112,9 +112,10 @@ So the correlation $R_t$ is always identified, but the scale $sigma_(t j)$ only 
 
 == Scale of Binary Items
 
-Define the change in scale as
+Let $h_t$ be the number of years between surveys $t$ and $t + 1$.
+Define the annualized growth in scale as
 $
-  g_t := log sigma_(t + 1)^2 - log sigma_t^2.
+  g_t := (log sigma_(t + 1)^2 - log sigma_t^2) / h_t.
 $
 Only the elements of $g_t in RR^q$ corresponding to non-binary items are identified.
 To identify the binary items' growth, I assume the following.
@@ -169,16 +170,51 @@ The two terms are separate biases:
 
 == Scale Random Walk
 
-I condition on the correlations alone and let growth covary in proportion to squared correlation:
+I condition on the correlations and the gap and let growth covary in proportion to squared correlation:
 $
-  a_t = { R_t }
+  a_t = { R_t, h_t }
   quad "and" quad
-  K(a_t) = omega_t^2 R_t dot.o R_t,
+  K(a_t) = omega_t^2 / h_t dot R_t dot.o R_t,
 $
-where $omega_t$ sets how far individual items stray from the common growth.
+where $omega_t$ sets how far individual items stray from the common growth in one year.
+The variance falls with the gap because $g_t$ averages $h_t$ annual steps.
 #footnote[Conditioning on $R_t$ makes it a generated regressor. Need to make sure this doesn't introduce bias from "using the data twice".]
-With these choices, the two scale assumptions say that the log variances of all items take Gaussian steps
-#footnote[Applying the same principle to the means, with steps $mu_(t + 1) - mu_t ~ cal(N)(0, nu^2 R_t)$, would let binary items inform scale themselves. This extension matters most for all-binary data.]
+With this kernel, the two scale assumptions make the log variances of all items a correlated random walk.
+#footnote[Applying the same principle to the means, with steps $mu_(t + 1) - mu_t ~ cal(N)(0, xi^2 R_t)$, would let binary items inform scale themselves. This extension matters most for all-binary data.]
+The walk applies to every item.
+For non-binary items the likelihood also identifies the scale, so their fit is a check on the walk.
+
+== Pooling Across Years
+
+I partially pool growth rates and dispersions using conjugate priors:
 $
-  log sigma_(t + 1)^2 - log sigma_t^2 ~ cal(N)(delta_t bold(1), omega_t^2 R_t dot.o R_t).
+  delta_t mid(|) omega_t & ~ cal(N)(macron(delta), eta omega_t^2 slash h_t), \
+               omega_t^2 & ~ "Inv-"chi^2 (nu, macron(omega)^2),
 $
+independently across years.
+#footnote[A random walk on $delta_t$ would make the log scales twice integrated. Revisit if growth rates look persistent.]
+The ratio $eta$ sets how far growth rates stray from $macron(delta)$, from constant growth at zero to unrestricted growth in the limit, and $nu$ sets how much dispersion varies across years.
+I set $nu = infinity$ for now, which fixes $omega_t = macron(omega)$.
+#footnote[With finite $nu$, turbulent years move the common growth and the item-level scatter together. Revisit this tie when loosening $nu$.]
+
+== Two-Stage Estimator
+
+I condition the walk on per-year estimates, for now using only items asked in every survey year:
+
++ Estimate each year's correlations $R_t$ and the non-binary entries $s_o$ of the log scales
+  $
+    s := vec(log sigma_2^2, dots.v, log sigma_T^2)
+  $
+  by maximum likelihood on the univariate and bivariate margins.
+  Let $hat(s)_o$ be the estimate and $V$ its sampling covariance.
+
++ Condition the walk on these estimates through
+  $
+    hat(s)_o mid(|) s ~ cal(N)(s_o, V),
+  $
+  where the walk sets $log sigma_(t + 1)^2 = log sigma_t^2 + h_t g_t$.
+
++ Fix $(macron(omega), eta)$ at their marginal posterior mode, with $s$ and the growth rates integrated out, under a flat prior on $macron(delta)$ and $log macron(omega)$ and a prior on $eta$ that vanishes at zero.
+
++ Report posterior functionals of $Sigma_t = D_t R_t D_t$ with $R_t$ at its first-stage estimate.
+  #footnote[Squaring noisy correlations biases $norm(R_t)$ upward by an amount that varies with sample size.]
