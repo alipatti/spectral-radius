@@ -50,17 +50,19 @@ This is (1) a convenient summary measure of "size" and (2) has some appealing pr
 
 == Concentration Versus Scale
 
-The norm factors exactly into scale and concentration,
+The squared norm factors exactly as
 $
-  norm(Sigma) = tr(Sigma) dot P(Sigma)^(1 slash 2),
+  norm(Sigma)^2 = tr(Sigma)^2 dot P(R) dot gamma,
 $
-where concentration $P$ can be written in one of several ways:
+where
 $
-  P(Sigma) & := sum_i (lambda_i slash tr(Sigma))^2 && #h(1in) #[(Herfindahl concentration index)] \
-           & = tr((Sigma slash tr(Sigma))^2)       && #h(1in) #[(“purity” in quantum mechanics)] \
-           & = tr(Sigma^2) dot tr(Sigma)^(-2)      && #h(1in) #[(inverse of effective dimensions)].
+  tr(Sigma) & = sum sigma_j^2                && #h(1in) #[(scale)] \
+       P(R) & := tr(R^2) dot tr(R)^(-2)      && #h(1in) #[(concentration,] \
+            & = sum (lambda_i slash tr(R))^2 && #h(1in) #[#hide[(]or Herfindahl index of eigenvalues $lambda_i$,] \
+            & = q^(-2) sum r_(j k)^2         && #h(1in) #[#hide[(]or mean squared correlation)] \
+      gamma & := P(Sigma) slash P(R)           && #h(1in) #[(reinforcement)]
 $
-Here, $lambda_i$ are the eigenvalues of $Sigma$.
+Reinforcement is large when the high-variance items correlate with each other and small when they do not.
 
 == Between Versus Within Groups
 
