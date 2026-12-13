@@ -30,8 +30,7 @@ This multivariate ordered probit makes two assumptions:
 ] <asm:copula>
 
 Within one year, the normal margins are only a normalization, because free thresholds absorb any monotone transformation of a latent opinion.
-The dependence structure is a substantive restriction.
-It is testable for any pair of items that are not both binary, since the table for items $j$ and $k$ has $c_j c_k - 1$ free cells against $c_j + c_k - 1$ parameters.
+The dependence structure is a substantive restriction, and is testable for any pair of items that are not both binary, since the table for items $j$ and $k$ has $c_j c_k - 1$ free cells against $c_j + c_k - 1$ parameters.
 
 #ali.assumption(title: [Measurement Invariance])[
   Thresholds are constant across years:
@@ -43,7 +42,6 @@ It is testable for any pair of items that are not both binary, since the table f
 Invariance puts latent opinion in the same units every year.
 #footnote[This needs a test.]
 Together with normal margins, it is also what identifies scale: Each year's margin must be a location-scale shift of the base year's on the probit scale.
-Another latent family, such as the logistic, would imply different variance ratios from the same responses.
 
 I normalize the base year to $mu_1 = 0$ and $"diag"(Sigma_1) = 1$.
 Write
@@ -57,12 +55,9 @@ The object of interest is the path of latent covariances $Sigma_1, ..., Sigma_T$
 
 = Estimands
 
-The full object $Sigma_t$ is too high-dimensional to be the headline estimand, so I focus on its Frobenius norm $norm(Sigma_t)$.
-#footnote[This relies on the binary scales, so we better believe them!]
-This is (1) a convenient summary measure of "size", (2) has some appealing properties that I exploit below, and (3) has a direct interpretation as the spread of similarity between two random respondents:
+The full object $Sigma_t$ is too high-dimensional to be the headline estimand, so I focus on its Frobenius norm, which is the spread of similarity between two random respondents:
 $
-  norm(Sigma_t)^2 & = var(inner(z_(t i) - mu_t, z_(t i') - mu_t)). \
-  // & = EE(inner(z_(t i) - mu_t, z_(t i') - mu_t)^2).
+  norm(Sigma_t)^2 = var(inner(z_(t i) - mu_t, z_(t i') - mu_t)).
 $
 This spread is large when two random respondents tend to be allies or opponents and small when they tend to be unrelated.
 
@@ -110,7 +105,7 @@ $
   PP(x_(t j) <= k) = Phi((tau_(j k) - mu_(t j)) / sigma_(t j)),
 $
 which give $c_j - 1$ equations per year in the two unknowns $(mu_(t j), sigma_(t j))$.
-So the answer depends on the number of categories:
+So identification depends on the number of categories:
 
 - $c_j = 2$: only the ratio $(tau_j - mu_(t j)) slash sigma_(t j)$ is identified, in the joint distribution as well as the margin.
 - $c_j = 3$: the mean and scale are just identified.
@@ -135,7 +130,6 @@ To identify the binary items' growth, I assume the following.
   $
   Here, $a_t$ could include things like the correlations $R_t$, provided categories or tags, and embeddings of the question and response text.
 ] <asm:exclusion>
-// TODO: note why unconditional is unreasonable
 
 #ali.assumption(title: [Similarity])[
   Conditional on item attributes, growth is Gaussian with a common mean and a covariance of known form:
@@ -146,7 +140,6 @@ To identify the binary items' growth, I assume the following.
   #footnote[The mean could vary with item characteristics such as topic.]
 ] <asm:similarity>
 Exclusion says which items we may learn from, and similarity says how we learn from them.
-#footnote[Normality is stronger than needed. A linear conditional mean with constant error variance may suffice up to higher-order terms.]
 Both assumptions are testable only among the non-binary items.
 
 Items with more than two responses identify $delta_t$ and the kernel parameters.
@@ -182,9 +175,9 @@ I condition on the correlations and the gap and let growth covary in proportion 
 $
   a_t = { R_t, h_t }
   quad "and" quad
-  K(a_t) = omega_t^2 / h_t dot R_t dot.o R_t,
+  K(a_t) = omega^2 / h_t dot R_t dot.o R_t,
 $
-where $omega_t$ sets how far individual items stray from the common growth in one year.
+where $omega$ sets how far individual items stray from the common growth in one year.
 The variance falls with the gap because $g_t$ averages $h_t$ annual steps.
 #footnote[Conditioning on $R_t$ makes it a generated regressor. Need to make sure this doesn't introduce bias from "using the data twice".]
 With this kernel, the two scale assumptions make the log variances of all items a correlated random walk.
@@ -193,15 +186,14 @@ For non-binary items the likelihood also identifies the scale, so their fit is a
 
 == Pooling Across Years
 
-I partially pool growth rates and dispersions:
+I partially pool the common growth rates:
 $
-    delta_t & ~ cal(N)(macron(delta), psi^2 slash h_t), \
-  omega_t^2 & ~ "Inv-"chi^2 (nu, macron(omega)^2),
+  delta_t ~ cal(N)(macron(delta), psi^2 slash h_t),
 $
 independently across years.
 #footnote[A random walk on $delta_t$ would make the log scales twice integrated. Revisit if growth rates look persistent.]
-The scale $psi$ sets how far growth rates stray from $macron(delta)$, from constant growth at zero to unrestricted growth in the limit, and $nu$ sets how much dispersion varies across years.
-I set $nu = infinity$ for now, which fixes $omega_t = macron(omega)$.
+The scale $psi$ sets how far growth rates stray from $macron(delta)$, from constant growth at zero to unrestricted growth in the limit.
+#footnote[The dispersion $omega$ could also vary by year.]
 
 == Two-Stage Estimator
 
@@ -232,8 +224,8 @@ I condition the walk on per-year estimates, for now using only the GSS items ask
   where the walk sets $log sigma_(t + 1)^2 = log sigma_t^2 + h_t g_t$.
   The kernel is the nearest correlation matrix to $hat(K)_t$, which need not be positive semidefinite.
 
-+ Approximate the marginal posterior of $(log macron(omega), log psi)$, with $s$ and the growth rates integrated out, by a Gaussian at its mode, and correct draws from a Student $t$ proposal of the same shape with importance weights.
-  The priors on $macron(delta)$, $macron(omega)$, and $psi$ are flat.
++ Approximate the marginal posterior of $(log omega, log psi)$ by a Gaussian at its mode and correct its draws with importance weights.
+  The priors on $macron(delta)$, $omega$, and $psi$ are flat.
 
 + Report posterior quantiles of functionals of $Sigma_t = D_t R_t D_t$, averaging over these draws.
   #footnote[Under the flat priors, the posterior means of the trace and the norm need not exist.]
