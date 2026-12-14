@@ -5,7 +5,7 @@ import plotnine as pn
 import polars as pl
 import pytest
 
-from polarization.figures import HEADLINE, growth_intervals, paths
+from polarization.figures import HEADLINE, decomposition, growth_intervals, paths
 
 
 @pytest.fixture
@@ -24,7 +24,7 @@ def summary() -> pl.DataFrame:
     ).with_columns(pl.col("label").cast(labels))
 
 
-@pytest.mark.parametrize("plot", [paths, growth_intervals])
+@pytest.mark.parametrize("plot", [paths, growth_intervals, decomposition])
 def test_figures_render(
     summary: pl.DataFrame,
     plot: Callable[[pl.DataFrame], pn.ggplot],

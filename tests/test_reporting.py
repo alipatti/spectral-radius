@@ -7,6 +7,7 @@ from polarization.estimators.two_stage import fit_walk
 from polarization.estimators.walk import HyperparameterPosterior
 from polarization.reporting import (
     changes,
+    decomposition,
     estimand_draws,
     estimand_quantiles,
     growth_summary,
@@ -95,3 +96,14 @@ def test_estimand_draws_shape(first_stage: FirstStage) -> None:
     assert counts.height == len(first_stage.years) * draws["estimand"].n_unique()
     assert (counts["len"] == 30).all()
     assert {"squared_norm", "mean_log_variance"} <= set(draws["estimand"])
+
+
+def test_decomposition_factors_add_up(first_stage: FirstStage) -> None:
+    """Make Each Draw's Scale, Concentration, and Reinforcement Sum to Its Norm."""
+    fit = fit_walk(first_stage, np.random.default_rng(1), hyper_draws=128)
+    parts = decomposition(estimand_draws(fit, np.random.default_rng(2), 30))
+    wide = parts.pivot("estimand", index=["year", "draw"], values="value")
+    total = wide["trace"] + wide["concentration"] + wide["reinforcement"]
+    np.testing.assert_allclose(total, wide["squared_norm"], atol=1e-10)
+    first = wide.filter(year=wide["year"].min()).drop("year", "draw")
+    np.testing.assert_allclose(first.to_numpy(), 0)

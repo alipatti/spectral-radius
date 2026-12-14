@@ -94,6 +94,25 @@ def changes(draws: pl.DataFrame) -> pl.DataFrame:
     )
 
 
+# log of the squared norm = 2 log trace + log concentration + log reinforcement
+DECOMPOSITION = {
+    "squared_norm": 1.0,
+    "trace": 2.0,
+    "concentration": 1.0,
+    "reinforcement": 1.0,
+}
+
+
+def decomposition(draws: pl.DataFrame) -> pl.DataFrame:
+    """Split Each Draw's Log Growth in the Squared Norm Into Exact Factors."""
+    weight = pl.col("estimand").replace_strict(DECOMPOSITION, return_dtype=pl.Float64)
+    value = pl.col("value").log() * weight
+    base = value.sort_by("year").first().over(_keys(draws, "year"))
+    return draws.filter(pl.col("estimand").is_in(list(DECOMPOSITION))).with_columns(
+        value - base
+    )
+
+
 def yearly_summary(draws: pl.DataFrame) -> pl.DataFrame:
     """Summarize Draws by Their 5th, 50th, and 95th Percentiles."""
     value = pl.col("value")
@@ -121,7 +140,6 @@ TABLE_LABELS = {
     "squared_norm": "$norm(Sigma_t)^2$",
     "trace": "$tr Sigma_t$",
     "concentration": "$P(R_t)$",
-    "mean_log_variance": "Mean $log sigma_(t j)^2$",
 }
 
 

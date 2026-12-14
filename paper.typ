@@ -15,6 +15,7 @@
 #include "paper/identification.typ"
 #include "paper/data.typ"
 #include "paper/estimation.typ"
+#include "paper/results.typ"
 
 #bibliography("paper/references.yaml")
 

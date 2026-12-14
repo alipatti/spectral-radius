@@ -5,6 +5,7 @@ Every function takes a summary frame with columns `label`, `estimand`, and
 baseline, so "the headline with X changed" is a filter on the specs.
 """
 
+import math
 from collections.abc import Sequence
 
 import alipatti as ap
@@ -20,7 +21,7 @@ LABELS = {
     "identifying_squared_norm": r"Identifying $\|\Sigma_t\|^2$",
 }
 
-HEADLINE = ("squared_norm", "trace", "concentration", "mean_log_variance")
+HEADLINE = ("squared_norm", "trace", "concentration")
 
 
 def _labeled(summary: pl.DataFrame, estimands: Sequence[str]) -> pl.DataFrame:
@@ -74,6 +75,47 @@ def paths(
     )
 
 
+FACTORS = {
+    "squared_norm": r"Total $\|\Sigma_t\|^2$",
+    "trace": r"Scale $(\mathrm{tr}\,\Sigma_t)^2$",
+    "concentration": r"Concentration $P(R_t)$",
+    "reinforcement": r"Reinforcement $\gamma_t$",
+}
+
+# log changes are plotted as is and labeled by the percent change they imply
+PERCENTS = (-0.25, 0.0, 0.5, 1.0, 2.0, 3.0)
+
+
+def decomposition(summary: pl.DataFrame) -> pn.ggplot:
+    """Plot Log Growth in the Squared Norm Above Its Three Factors."""
+    factors = pl.Enum(FACTORS.values())
+    panels = pl.Enum(["Total", "Factors"])
+    estimand = pl.col("estimand")
+    data = summary.filter(estimand.is_in(list(FACTORS))).with_columns(
+        estimand.replace_strict(FACTORS).cast(factors),
+        panel=pl.when(estimand == "squared_norm")
+        .then(pl.lit("Total"))
+        .otherwise(pl.lit("Factors"))
+        .cast(panels),
+    )
+    return (
+        pn.ggplot(data, pn.aes("year", "p50", color="estimand", fill="estimand"))
+        + pn.geom_hline(
+            yintercept=0, color="black", linetype="dotted", size=0.3, alpha=0.5
+        )
+        + pn.geom_ribbon(pn.aes(ymin="p05", ymax="p95"), alpha=0.3, color="none")
+        + pn.geom_line()
+        + pn.facet_wrap("panel", ncol=1, scales="free_y")
+        + pn.scale_y_continuous(
+            breaks=[math.log1p(p) for p in PERCENTS],
+            labels=[f"{p:+.0%}".replace("+0%", "0%") for p in PERCENTS],
+        )
+        + pn.scale_color_manual(ap.plot.palette())
+        + pn.scale_fill_manual(ap.plot.palette())
+        + THEME
+    )
+
+
 def growth_intervals(
     growth: pl.DataFrame,
     estimands: Sequence[str] = HEADLINE,
@@ -96,4 +138,5 @@ def growth_intervals(
         + pn.scale_y_discrete(limits=_specs(data)[::-1])
         + pn.facet_wrap("estimand", scales="free_x")
         + THEME
+        + pn.theme(panel_spacing_x=0.04)
     )

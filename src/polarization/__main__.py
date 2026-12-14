@@ -12,9 +12,10 @@ from cyclopts import App
 from polarization.data.anes import load_anes
 from polarization.data.gss import load_gss
 from polarization.data.survey import Survey
-from polarization.figures import growth_intervals, paths
+from polarization.figures import decomposition, growth_intervals, paths
 from polarization.reporting import (
     changes,
+    estimand_draws,
     estimand_quantiles,
     growth_summary,
     growth_table,
@@ -24,6 +25,7 @@ from polarization.reporting import (
     shift_numbers,
     yearly_summary,
 )
+from polarization.reporting import decomposition as decompose
 from polarization.robustness import invariance_specs, run
 from polarization.specification import BASELINE, Spec, fit
 
@@ -48,6 +50,7 @@ def fit_headline(source: Source = "gss") -> None:
     directory = OUTPUT / source
     directory.mkdir(parents=True, exist_ok=True)
     estimand_quantiles(result, rng).write_csv(directory / "estimands.csv")
+    estimand_draws(result, rng).write_parquet(directory / "draws.parquet")
     scale_table(stage.thresholds).write_csv(directory / "scales.csv")
     kernel_diagnostics(result).write_csv(directory / "kernels.csv")
     hyperparameter_summary(result.posterior.hyperparameters).write_csv(
@@ -68,8 +71,15 @@ def robustness(source: Source = "gss") -> None:
 
 @app.command
 def figures() -> None:
-    """Draw Figures and Tables From Every Saved Robustness Check."""
+    """Draw Figures and Tables From Every Saved Fit and Robustness Check."""
     numbers = {}
+
+    for path in sorted(OUTPUT.glob("*/draws.parquet")):
+        summary = yearly_summary(decompose(pl.read_parquet(path)))
+        figure = decomposition(summary)
+        ap.plot.save_figure(
+            figure, f"{path.parent.name}-decomposition", OUTPUT / "figures"
+        )
 
     for path in sorted((OUTPUT / "draws").glob("*.parquet")):
         draws = pl.read_parquet(path)
