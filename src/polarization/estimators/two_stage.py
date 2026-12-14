@@ -4,11 +4,7 @@ import numpy as np
 
 from polarization.data.survey import Survey
 from polarization.estimators.first_stage import FirstStage, fit_first_stage
-from polarization.estimators.walk import (
-    WalkModel,
-    WalkPosterior,
-    WalkPrior,
-)
+from polarization.estimators.walk import WalkModel, WalkPosterior, WalkPrior
 
 
 @dataclass(frozen=True)
@@ -24,9 +20,6 @@ class TwoStageFit:
 def nearest_correlation(matrix: np.ndarray) -> np.ndarray:
     """Project a Symmetric Matrix Onto Correlation Matrices in Frobenius Norm."""
     matrix = np.asarray(matrix, dtype=np.float64)
-
-    if np.all(matrix.diagonal() == 1) and np.linalg.eigvalsh(matrix)[0] >= 0:
-        return matrix.copy()
 
     current = matrix
     correction = np.zeros_like(matrix)
@@ -79,13 +72,13 @@ def fit_walk(
 
 def fit_two_stage(
     survey: Survey,
-    rng: np.random.Generator | None = None,
+    rng: np.random.Generator,
     *,
     hyper_draws: int = 4096,
 ) -> TwoStageFit:
     """Fit the Two-Stage Estimator to a Balanced Survey."""
     return fit_walk(
         fit_first_stage(survey),
-        np.random.default_rng(1988) if rng is None else rng,
+        rng,
         hyper_draws=hyper_draws,
     )

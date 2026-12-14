@@ -5,23 +5,17 @@ import pytest
 from scipy.optimize import approx_fprime
 from scipy.special import log_ndtr, ndtr
 
-from polarization.data.margins import univariate_margins
 from polarization.data.simulated import Truth
 from polarization.data.survey import Survey
 from polarization.estimators.first_stage import FirstStage
 from polarization.estimators.measurement import (
-    MIN_CUTS,
-    MIN_YEARS,
     item_derivatives,
     item_logp,
     item_objective,
     item_system,
-    pad_to,
 )
-from polarization.estimators.thresholds import (
-    ThresholdFit,
-    _fit_item,
-)
+from polarization.estimators.thresholds import _fit_item
+from polarization.reporting import cut_table, invariance_table, scale_table
 
 
 @jax.enable_x64()
@@ -30,7 +24,7 @@ def test_upper_tail_log_mass() -> None:
     cuts = np.array([40.0, 40.2])
     left, right = log_ndtr(-cuts)
     expected = left + np.log1p(-np.exp(right - left))
-    logp = np.asarray(jax.jit(item_logp)(pad_to(cuts, (MIN_CUTS,), np.inf)))
+    logp = np.asarray(jax.jit(item_logp)(cuts))
     assert logp[1] == pytest.approx(expected, rel=1e-12)
 
 
@@ -41,27 +35,22 @@ def test_gradient() -> None:
         [[12.0, 19.0, 31.0, 17.0], [0.0, 21.5, 28.0, 32.0], [9.0, 23.0, 29.0, 12.0]]
     )
 
-    def evaluate(x: np.ndarray) -> tuple[float, np.ndarray]:
-        point = np.r_[
-            x[:3], np.zeros(MIN_CUTS - 3), x[3:], np.zeros(2 * (MIN_YEARS - 3))
-        ]
-        value, grad = item_objective(
-            point, pad_to(counts, (MIN_YEARS, MIN_CUTS + 1)), 3
-        )
-        return float(value), np.asarray(grad)[np.r_[:3, MIN_CUTS : MIN_CUTS + 4]]
-
-    _, grad = evaluate(theta)
-    numeric = approx_fprime(theta, lambda x: evaluate(x)[0], 1e-7)
+    _, grad = item_objective(theta, counts, 3)
+    numeric = approx_fprime(
+        theta, lambda x: float(item_objective(x, counts, 3)[0]), 1e-7
+    )
     assert np.allclose(grad, numeric, atol=2e-5)
 
 
 @pytest.mark.slow
-def test_recover_tau(recovery: tuple[Survey, Truth, ThresholdFit]) -> None:
+def test_recover_tau(recovery: tuple[FirstStage, Truth]) -> None:
     """Recover Base-Year Cutpoints."""
-    _, truth, fit = recovery
+    stage, truth = recovery
+    fit = stage.thresholds
 
     for (item,), group in (
-        fit.standardized.filter(pl.col("year") == pl.col("year").min())
+        cut_table(fit)
+        .filter(pl.col("year") == pl.col("year").min())
         .partition_by("item", as_dict=True)
         .items()
     ):
@@ -71,11 +60,14 @@ def test_recover_tau(recovery: tuple[Survey, Truth, ThresholdFit]) -> None:
 @pytest.mark.slow
 @pytest.mark.parametrize("parameter", ["mu", "sigma"])
 def test_recover_location_scale(
-    recovery: tuple[Survey, Truth, ThresholdFit], parameter: str
+    recovery: tuple[FirstStage, Truth], parameter: str
 ) -> None:
     """Recover Each Identified Location or Standard Deviation."""
-    _, truth, fit = recovery
-    observed = fit.scales["mu" if parameter == "mu" else "s"].to_numpy().reshape(3, 2)
+    stage, truth = recovery
+    fit = stage.thresholds
+    observed = (
+        scale_table(fit)["mu" if parameter == "mu" else "s"].to_numpy().reshape(3, 2)
+    )
     expected = truth.mu[:, 1:] if parameter == "mu" else np.exp(truth.s[:, 1:] / 2)
 
     if parameter == "sigma":
@@ -115,32 +107,38 @@ def test_invariance_deviance(simulated_survey: Survey, first_stage: FirstStage) 
     fit = first_stage.thresholds
 
     n = (
-        univariate_margins(simulated_survey)
+        simulated_survey.responses.join(
+            simulated_survey.normalized_respondents(),
+            on=["year", "respondent_id"],
+            validate="m:1",
+        )
+        .group_by("year", "item", "response")
+        .agg(pl.col("weight").sum())
         .filter(item="b")
         .sort("year", "response")["weight"]
         .to_numpy()
         .reshape(4, 4)
     )
-    a = fit.standardized.filter(item="b")["a"].to_numpy().reshape(4, 3)
+    a = cut_table(fit).filter(item="b")["a"].to_numpy().reshape(4, 3)
     probabilities = np.diff(
         np.pad(ndtr(a), ((0, 0), (1, 1)), constant_values=(0, 1)), axis=1
     )
     expected = (
         2 * (n * np.log((n / n.sum(axis=1, keepdims=True)) / probabilities)).sum()
     )
-    assert fit.invariance.select("deviance", "df").row(0) == pytest.approx(
+    assert invariance_table(fit).select("deviance", "df").row(0) == pytest.approx(
         (expected, 3)
     )
 
 
 def test_narrow_interval() -> None:
     """Keep the Local Normal Density and Empty-Category Hessian Finite."""
-    cuts = pad_to(np.array([0.0, 1e-17]), (MIN_CUTS,), np.inf)
+    cuts = np.array([0.0, 1e-17, np.inf])
     logp = jax.jit(item_logp)(cuts.astype(np.float32), 1.0, 0.0)
     assert logp.dtype == np.float64
     assert float(logp[1]) == pytest.approx(np.log(1e-17 / np.sqrt(2 * np.pi)) - 0.5)
     _, hessian, _ = item_derivatives(
-        np.r_[cuts, 0.0, 0.0], pad_to(np.array([20.0, 0.0, 20.0]), (MIN_CUTS + 1,))
+        np.r_[cuts, 0.0, 0.0], np.array([20.0, 0.0, 20.0, 0.0])
     )
     assert np.isfinite(hessian).all()
 

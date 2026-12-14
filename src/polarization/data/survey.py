@@ -39,9 +39,6 @@ class Survey:
     responses: pl.DataFrame
 
     def __post_init__(self) -> None:
-        self.validate()
-
-    def validate(self) -> None:
         """Check Table Schemas and Cross-Table Constraints."""
         Respondents.validate(self.respondents)
         Items.validate(self.items)

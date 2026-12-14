@@ -17,9 +17,6 @@ class WalkPrior:
     def __init__(self, years: np.ndarray, kernels: np.ndarray) -> None:
         gaps = np.diff(years)
 
-        if np.any(gaps <= 0):
-            raise ValueError("Supply Survey Years in Strictly Increasing Order")
-
         self.elapsed = np.asarray(years[1:] - years[0], dtype=float)
         self.n_items = kernels.shape[1]
         values, vectors = np.linalg.eigh(kernels)
@@ -39,14 +36,6 @@ class WalkPrior:
         u, k = columns
         shared = np.minimum.outer(t, u)
         return self._cumulative[shared, j[:, None], k], self.elapsed[shared]
-
-    def covariance(self, omega: float, psi: float) -> np.ndarray:
-        """Return the Year-Major Prior Covariance."""
-        cumulative = omega**2 * self._cumulative + psi**2 * self.elapsed[:, None, None]
-        time = np.arange(self.elapsed.size)
-        blocks = cumulative[np.minimum.outer(time, time)]
-        dimension = self.elapsed.size * self.n_items
-        return blocks.transpose(0, 2, 1, 3).reshape(dimension, dimension)
 
     def _draw_centered(
         self,
@@ -71,31 +60,8 @@ def _covariance_root(covariance: np.ndarray) -> np.ndarray:
 
 
 @dataclass(frozen=True)
-class ConditionalScales:
-    """Store Year-Major Gaussian Moments Excluding the Fixed Base Year."""
-
-    mean: np.ndarray
-    covariance: np.ndarray
-    delta_mean: float
-    delta_variance: float
-    n_items: int
-
-    @cached_property
-    def _root(self) -> np.ndarray:
-        return _covariance_root(self.covariance)
-
-    def draw(self, rng: np.random.Generator, size: int) -> np.ndarray:
-        """Draw Paths With Shape (Size, Years, Items) Including the Base Year."""
-        samples = self.mean + rng.standard_normal((size, self.mean.size)) @ self._root.T
-        paths = samples.reshape(size, self.mean.size // self.n_items, self.n_items)
-        return np.pad(paths, ((0, 0), (1, 0), (0, 0)))
-
-
-@dataclass(frozen=True)
 class _RestrictedFit:
     factor: np.ndarray
-    design: np.ndarray
-    residual: np.ndarray
     drift: float
     variance: float
 
@@ -123,17 +89,12 @@ class WalkPosterior:
         self,
         rng: np.random.Generator,
         size: int,
-        *,
-        components: int | None = None,
     ) -> np.ndarray:
-        """Resample Stratified Components, Defaulting to Four Times the Square Root of Size."""
-        if size < 1 or (components is not None and components < 1):
-            raise ValueError("Supply Positive Path and Component Counts")
+        """Draw Paths From Stratified Posterior Components."""
+        if size < 1:
+            raise ValueError("Supply a Positive Path Count")
 
-        if components is None:
-            components = int(np.ceil(4 * np.sqrt(size)))
-
-        n = min(size, components)
+        n = min(size, int(np.ceil(4 * np.sqrt(size))))
         cumulative = self.hyperparameters.weights.cumsum()
         strata = (np.arange(n) + rng.random(n)) / n
         indices = np.searchsorted(cumulative, strata * cumulative[-1], side="right")
@@ -193,13 +154,8 @@ class WalkModel:
             scales.year_index,
             scales.item_index,
         )
-        if not observed.size or np.any(
-            (year_index < 1) | (year_index > prior.elapsed.size)
-        ):
-            raise ValueError("Supply Post-Base Observations With Valid Survey Indices")
-
-        if np.any((item_index < 0) | (item_index >= prior.n_items)):
-            raise ValueError("Supply Valid Item Indices")
+        if not observed.size:
+            raise ValueError("Supply Post-Base Scale Observations")
 
         self.prior = prior
         self._indices = (year_index - 1, item_index)
@@ -213,12 +169,10 @@ class WalkModel:
         design, response = solve_triangular(factor, self._data, lower=True).T
         variance = 1 / (design @ design)
         drift = variance * (design @ response)
-        return _RestrictedFit(
-            factor, design, response - drift * design, drift, variance
-        )
+        return _RestrictedFit(factor, drift, variance)
 
     @cached_property
-    def _contrasts(self) -> tuple[np.ndarray, np.ndarray, np.ndarray, float]:
+    def _contrasts(self) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
         # eliminate flat drift by differencing against the last observed year.
         elapsed, response = self._data.T
         pivot = np.argmax(elapsed)
@@ -237,15 +191,11 @@ class WalkModel:
         active = self._indices[0][:, None] >= np.arange(gaps.size)
         shocks = vectors.T @ contrast(active * np.sqrt(gaps))
         data = vectors.T @ (response[keep] - ratio * response[pivot])
-        constant = (
-            2 * np.log(cholesky(total).diagonal()).sum()
-            + keep.sum() * np.log(2 * np.pi)
-        ) / 2
-        return values.clip(0, 1), shocks, data, constant + np.log(elapsed[pivot])
+        return values.clip(0, 1), shocks, data
 
     def log_likelihood(self, theta: np.ndarray) -> float:
-        """Integrate the Common Drift Against Unit Flat Density."""
-        values, shocks, data, constant = self._contrasts
+        """Return the Drift-Integrated Log Likelihood up to a Constant."""
+        values, shocks, data = self._contrasts
         log_omega, log_psi = theta
         diagonal = 1 - values + np.exp(2 * log_omega) * values
         scaled = shocks * np.exp(log_psi) / np.sqrt(diagonal[:, None])
@@ -255,9 +205,7 @@ class WalkModel:
         residual = response - scaled @ effects
         quadratic = residual @ residual + effects @ effects
         return float(
-            -constant
-            - np.log(factor.diagonal()).sum()
-            - (np.log(diagonal).sum() + quadratic) / 2
+            -np.log(factor.diagonal()).sum() - (np.log(diagonal).sum() + quadratic) / 2
         )
 
     def log_posterior(self, theta: np.ndarray) -> float:
@@ -278,7 +226,7 @@ class WalkModel:
                 "Need Observations in Three Post-Base Years to Identify Psi"
             )
 
-        values, shocks, _, _ = self._contrasts
+        values, shocks, _ = self._contrasts
         # flat scale priors need two contrasts per dispersion and three jointly.
         positive = values > len(values) * np.finfo(float).eps
         rank = positive.sum()
@@ -350,20 +298,3 @@ class WalkModel:
         paths += self._cross_covariance(omega, psi).T @ correction
         shaped = paths.T.reshape(size, -1, self.prior.n_items)
         return np.pad(shaped, ((0, 0), (1, 0), (0, 0)))
-
-    def conditional(self, theta: np.ndarray) -> ConditionalScales:
-        """Condition All Scales on Theta and Integrate Common Drift Uncertainty."""
-        omega, psi = np.exp(theta)
-        fit = self._restricted_fit(omega, psi)
-        prior = self.prior
-        cross = solve_triangular(
-            fit.factor, self._cross_covariance(omega, psi), lower=True
-        )
-        elapsed = prior.elapsed[prior._years]
-        mean = elapsed * fit.drift + fit.residual @ cross
-        remaining_drift = elapsed - fit.design @ cross
-        covariance = prior.covariance(omega, psi) - cross.T @ cross
-        covariance += fit.variance * np.outer(remaining_drift, remaining_drift)
-        return ConditionalScales(
-            mean, covariance, fit.drift, fit.variance, prior.n_items
-        )

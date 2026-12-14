@@ -52,7 +52,6 @@ class SurveyYear:
     year: int
     items: np.ndarray
     categories: np.ndarray
-    respondent_ids: np.ndarray
     answers: np.ndarray
     weights: np.ndarray
     membership: csr_array
@@ -79,16 +78,13 @@ class SurveyYear:
         )
 
 
-def prepare_years(survey: Survey | dict[int, SurveyYear]) -> dict[int, SurveyYear]:
-    """Align Every Fielded Year or Reuse an Already Prepared Design."""
-    if isinstance(survey, dict):
-        return survey
-
+def prepare_years(survey: Survey) -> tuple[SurveyYear, ...]:
+    """Align Every Fielded Year."""
     people = cluster_membership(survey).sort("respondent_id")
     groups = people.partition_by("year", as_dict=True)
     responses = survey.responses.partition_by("year", as_dict=True)
     items = survey.items.sort("item").partition_by("year", as_dict=True)
-    result = {}
+    result = []
     for key in sorted(groups.keys() | items.keys()):
         group = groups.get(key, people.clear())
         fields = items.get(key, survey.items.clear())
@@ -106,14 +102,15 @@ def prepare_years(survey: Survey | dict[int, SurveyYear]) -> dict[int, SurveyYea
             (weights, (group["cluster"].to_numpy(), np.arange(len(ids)))),
             shape=(len(strata), len(ids)),
         )
-        result[key[0]] = SurveyYear(
-            key[0],
-            names,
-            fields["n_categories"].to_numpy(),
-            ids,
-            answers,
-            weights,
-            membership,
-            strata,
+        result.append(
+            SurveyYear(
+                key[0],
+                names,
+                fields["n_categories"].to_numpy(),
+                answers,
+                weights,
+                membership,
+                strata,
+            )
         )
-    return result
+    return tuple(result)

@@ -12,17 +12,13 @@ from polarization.data.simulated import (
     simulate_responses,
 )
 from polarization.data.survey import Survey
-from polarization.estimators.sampling import (
-    sampling_covariance,
-)
-from polarization.estimators.thresholds import (
-    ThresholdFit,
-    fit_thresholds,
-)
+from polarization.estimators.first_stage import FirstStage, fit_first_stage
+from polarization.estimators.sampling import cluster_rows, sampling_covariance
+from polarization.estimators.thresholds import fit_thresholds
 
 
 @pytest.fixture(scope="session")
-def recovery() -> tuple[Survey, Truth, ThresholdFit]:
+def recovery() -> tuple[FirstStage, Truth]:
     """Fit Weighted Incomplete Surveys With Mixed Category Counts."""
     survey, truth = simulate(
         SimulationConfig(
@@ -34,7 +30,7 @@ def recovery() -> tuple[Survey, Truth, ThresholdFit]:
             seed=19,
         )
     )
-    return survey, truth, fit_thresholds(survey)
+    return fit_first_stage(survey), truth
 
 
 @pytest.fixture(scope="module")
@@ -58,8 +54,9 @@ def monte_carlo(
     for _ in range(300):
         sample = simulate_responses(truth, config, rng)
         survey = duplicate_within_psu(sample)
-        fit = fit_thresholds(survey)
-        sampling, _ = sampling_covariance(fit, prepare_years(survey))
+        years = prepare_years(survey)
+        fit = fit_thresholds(years)
+        sampling, _ = sampling_covariance(fit, years, cluster_rows(years))
         errors.append(sampling.values - truth.s[1:].ravel())
         variances.append(sampling.covariance)
 

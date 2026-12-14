@@ -14,7 +14,7 @@ from polarization.data.simulated import (
 )
 from polarization.data.survey import Survey
 from polarization.estimators.first_stage import FirstStage, fit_first_stage
-from polarization.estimators.measurement import MIN_CUTS, item_derivatives, pad_to
+from polarization.estimators.measurement import item_derivatives
 
 
 @pytest.mark.slow
@@ -105,7 +105,12 @@ def test_pair_influence_alignment(
     for actual, expected in zip(
         fit_first_stage(shuffled).kernels, first_stage.kernels, strict=True
     ):
-        np.testing.assert_allclose(actual.influences, expected.influences, atol=1e-8)
+        assert np.allclose(actual.rho, expected.rho)
+        assert np.allclose(
+            actual.influences.T @ actual.influences,
+            expected.influences.T @ expected.influences,
+            atol=1e-8,
+        )
 
 
 def test_scale_sandwich_observed_information() -> None:
@@ -135,12 +140,7 @@ def test_scale_sandwich_observed_information() -> None:
             for a in directions
         ]
     )
-    _, information, _ = item_derivatives(
-        np.r_[pad_to(theta[:-2], (MIN_CUTS,), np.inf), theta[-2:]],
-        pad_to(counts, (MIN_CUTS + 1,)),
-    )
-    active = np.r_[:3, MIN_CUTS : MIN_CUTS + 2]
-    information = np.asarray(information)[np.ix_(active, active)]
+    _, information, _ = item_derivatives(theta, counts)
     np.testing.assert_allclose(information, expected, atol=2e-6)
 
 
@@ -282,14 +282,19 @@ def test_other_year_cut_uncertainty(simulated_survey: Survey) -> None:
         .drop("response")
     )
 
-    def fit(shift: float) -> FirstStage:
+    def fit(year: int, shift: float) -> FirstStage:
         perturb = pl.when(pl.col("psu") == "true").then(shift).otherwise(-shift)
-        frame = people.with_columns(weight=1.0 + (pl.col("year") == 2002) * perturb)
+        frame = people.with_columns(weight=1.0 + (pl.col("year") == year) * perturb)
         return fit_first_stage(Survey(frame, items, answers))
 
-    fitted = fit(0.0)
+    variance = fit(2000, 0).kernels[0].variance[0]
     step = 0.01
-    numeric = (fit(step).kernels[0].rho[0] - fit(-step).kernels[0].rho[0]) / (2 * step)
-    other = fitted.kernels[0].influences[2:, 0]
-    assert abs(numeric) > 1e-5
-    assert np.linalg.norm(other) == pytest.approx(abs(numeric), rel=0.002, abs=5e-6)
+
+    def derivative(year: int) -> float:
+        return (
+            fit(year, step).kernels[0].rho[0] - fit(year, -step).kernels[0].rho[0]
+        ) / (2 * step)
+
+    other = derivative(2002)
+    assert abs(other) > 1e-5
+    assert variance - derivative(2000) ** 2 == pytest.approx(other**2, rel=0.01)

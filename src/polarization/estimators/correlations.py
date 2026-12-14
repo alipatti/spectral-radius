@@ -1,19 +1,12 @@
-from collections.abc import Iterable
-from concurrent.futures import ThreadPoolExecutor
-from dataclasses import dataclass
+from collections.abc import Iterator
 
-import jax
 import numpy as np
-import polars as pl
 from scipy.optimize.elementwise import find_minimum
 
-from polarization.estimators.measurement import (
-    MIN_CUTS,
-    _blocks,
-    pair_derivatives,
-    pair_likelihood,
-)
-from polarization.estimators.thresholds import ThresholdFit
+from polarization.data.design import SurveyYear
+from polarization.data.margins import pair_counts
+from polarization.estimators.measurement import pair_derivatives, pair_likelihood
+from polarization.estimators.thresholds import ItemFit
 
 
 def pair_posterior(
@@ -22,21 +15,15 @@ def pair_posterior(
     return pair_likelihood(r, a, b, counts) + np.log1p(-r * r)
 
 
-@jax.enable_x64()
 def pair_influences(
     r: np.ndarray, a: np.ndarray, b: np.ndarray, counts: np.ndarray
 ) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
-    blocks = [(n, pair_derivatives(*args)) for n, args in _blocks(r, a, b, counts)]
-    score, information, left, right = (
-        np.concatenate([np.asarray(outputs[k])[:n] for n, outputs in blocks])
-        for k in range(4)
-    )
+    score, information, left, right = pair_derivatives(r, a, b, counts)
     information += 2 * (1 + r * r) / (1 - r * r) ** 2
-    na, nb = counts.shape[1:]
     return (
-        score[:, :na, :nb] / information[:, None, None],
-        left[:, : na - 1] / information[:, None],
-        right[:, : nb - 1] / information[:, None],
+        score / information[:, None, None],
+        left / information[:, None],
+        right / information[:, None],
     )
 
 
@@ -89,85 +76,41 @@ def _fit_batch(counts: np.ndarray, a: np.ndarray, b: np.ndarray) -> np.ndarray:
     )
 
 
-@dataclass(frozen=True)
-class PairBlock:
-    """Carry Fitted Pairs and Their Derivatives in Survey Item Coordinates."""
+def fitted_pairs(
+    design: SurveyYear, fits: dict[str, ItemFit], left: np.ndarray, right: np.ndarray
+) -> Iterator[tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray]]:
+    """Fit Occupied Pair Tables in Annual Upper-Triangle Coordinates."""
+    weighted = pair_counts(design)
+    cuts = [
+        fits[item].a[np.searchsorted(fits[item].years, design.year)]
+        for item in design.items
+    ]
+    widths = design.categories - 1
+    shapes = np.column_stack((widths[left], widths[right]))
+    for na, nb in np.unique(shapes, axis=0):
+        indices = np.flatnonzero((shapes == (na, nb)).all(axis=1))
+        size = min(4096, max(1, 400000 // ((na + 1) * (nb + 1))))
+        for start in range(0, len(indices), size):
+            pairs = indices[start : start + size]
+            i, j = left[pairs], right[pairs]
+            rows = design.offsets[i, None] + np.arange(na + 1)
+            columns = design.offsets[j, None] + np.arange(nb + 1)
+            tables = weighted[rows[:, :, None], columns[:, None, :]]
+            a = np.stack([cuts[k] for k in i])
+            b = np.stack([cuts[k] for k in j])
+            joint = tables.any(axis=(1, 2))
+            if not joint.any():
+                continue
+            pairs, tables, a, b = pairs[joint], tables[joint], a[joint], b[joint]
+            rho = _fit_batch(tables, a, b)
+            if not np.isfinite(rho).all():
+                invalid = [
+                    (design.year, design.items[left[k]], design.items[right[k]])
+                    for k in pairs[~np.isfinite(rho)][:5]
+                ]
+                raise ValueError(f"Unidentified Correlations: {invalid}")
 
-    year: int
-    left: np.ndarray
-    right: np.ndarray
-    rho: np.ndarray
-    cell: np.ndarray
-    da: np.ndarray
-    db: np.ndarray
-
-
-def fit_correlations(
-    margins: pl.DataFrame, thresholds: ThresholdFit
-) -> list[PairBlock]:
-    """Fit Pair Correlations and Return Cell and Cut Influences in Row-Major Order."""
-    keys = ["year", "item_a", "item_b"]
-    cuts = thresholds.standardized.sort("cut").group_by("year", "item").agg("a")
-    grid = (
-        cuts.rename({"item": "item_a"})
-        .join(cuts.rename({"item": "item_b", "a": "b"}), on="year", validate="m:m")
-        .filter(pl.col("item_a") < pl.col("item_b"))
-        .with_row_index("pair")
-    )
-    names = sorted(thresholds.items)
-    cells = grid.select(*keys, "pair").join(margins, on=keys, validate="1:m")
-    counts = cells.group_by("pair").agg("response_a", "response_b", "weight")
-    batches = grid.join(counts, on="pair", validate="1:1").with_columns(
-        na=pl.col("a").list.len(), nb=pl.col("b").list.len()
-    )
-
-    def blocks() -> Iterable[tuple[int, int, pl.DataFrame]]:
-        groups = batches.group_by(pl.col("na", "nb").clip(lower_bound=MIN_CUTS))
-        for (left, right), group in groups:
-            cells_per_pair = (left + 1) * (right + 1)
-            for batch in group.iter_slices(max(1, min(4096, 400000 // cells_per_pair))):
-                yield left, right, batch
-
-    def fit_block(block: tuple[int, int, pl.DataFrame]) -> list[PairBlock]:
-        left, right, batch = block
-        a, b = (
-            np.asarray(
-                [row + [np.inf] * (width - len(row)) for row in batch[name].to_list()]
-            )
-            for name, width in (("a", left), ("b", right))
-        )
-        tables = np.zeros((len(batch), left + 1, right + 1))
-        lengths = batch["weight"].list.len().to_numpy()
-        tables[
-            np.repeat(np.arange(len(batch)), lengths),
-            batch["response_a"].explode(empty_as_null=False).to_numpy() - 1,
-            batch["response_b"].explode(empty_as_null=False).to_numpy() - 1,
-        ] = batch["weight"].explode(empty_as_null=False).to_numpy()
-        rho = _fit_batch(tables, a, b)
-        if not np.isfinite(rho).all():
-            invalid = batch.filter(~np.isfinite(rho)).select(keys)
-            raise ValueError(f"Unidentified Correlations: {invalid.head(5).rows()}")
-
-        cell, da, db = pair_influences(rho, a, b, tables)
-        years = batch["year"].to_numpy()
-        i, j = (np.searchsorted(names, batch[k]) for k in ("item_a", "item_b"))
-        result = []
-        for year in np.unique(years):
-            rows = np.flatnonzero(years == year)
-            for start in range(0, len(rows), 64):
-                take = rows[start : start + 64]
-                result.append(
-                    PairBlock(
-                        year,
-                        i[take],
-                        j[take],
-                        rho[take],
-                        cell[take],
-                        da[take],
-                        db[take],
-                    )
-                )
-        return result
-
-    with ThreadPoolExecutor(max_workers=4) as pool:
-        return [block for fitted in pool.map(fit_block, blocks()) for block in fitted]
+            cell, da, db = pair_influences(rho, a, b, tables)
+            for k in range(0, len(pairs), 64):
+                part = slice(k, k + 64)
+                yield pairs[part], rho[part], cell[part], da[part], db[part]

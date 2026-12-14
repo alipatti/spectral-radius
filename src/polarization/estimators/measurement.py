@@ -9,7 +9,8 @@ import jax.numpy as jnp
 import jax.scipy.special as sp
 import numpy as np
 from jax import Array, lax
-from scipy.special import ndtri
+from scipy.optimize import minimize
+from scipy.special import ndtri, xlogy
 
 __all__ = ["item_logp", "pair_logp"]
 
@@ -317,7 +318,7 @@ def _likelihood(r: Array, a: Array, b: Array, counts: Array) -> Array:
 
 
 @jax.jit(compiler_options={"xla_backend_optimization_level": 1})
-def pair_derivatives(
+def _pair_derivatives(
     r: Array, a: Array, b: Array, counts: Array
 ) -> tuple[Array, Array, Array, Array]:
     """Differentiate Cell Scores in Rho and Both Sets of Cutpoints."""
@@ -377,3 +378,71 @@ def pair_likelihood(
 ) -> np.ndarray:
     blocks = [(n, _likelihood(*args)) for n, args in _blocks(r, a, b, counts)]
     return np.concatenate([np.asarray(value)[:n] for n, value in blocks])
+
+
+@jax.enable_x64()
+def pair_derivatives(
+    r: np.ndarray, a: np.ndarray, b: np.ndarray, counts: np.ndarray
+) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
+    """Return Cell Scores, Information, and Mixed Cut Derivatives."""
+    blocks = [(n, _pair_derivatives(*args)) for n, args in _blocks(r, a, b, counts)]
+    score, information, left, right = (
+        np.concatenate([np.asarray(outputs[k])[:n] for n, outputs in blocks])
+        for k in range(4)
+    )
+    return (
+        score[:, : a.shape[1] + 1, : b.shape[1] + 1],
+        information,
+        left[:, : a.shape[1]],
+        right[:, : b.shape[1]],
+    )
+
+
+def fit_item_parameters(
+    counts: np.ndarray,
+) -> tuple[np.ndarray, np.ndarray, np.ndarray, float]:
+    cuts = counts.shape[1] - 1
+
+    if cuts == 2 or len(counts) == 1:
+        return *margin_parameters(counts), 0.0
+
+    initial, mu, s = margin_parameters(counts + 0.5)
+    tau = initial[0]
+    years = len(counts)
+    extra = max(0, MIN_CUTS - cuts)
+    padding = max(0, MIN_YEARS - years)
+
+    def pack(tau: np.ndarray, mu: np.ndarray, s: np.ndarray) -> np.ndarray:
+        return np.r_[
+            tau[0],
+            np.log(np.diff(tau)),
+            np.zeros(extra),
+            np.column_stack((mu[1:], s[1:])).ravel(),
+            np.zeros(2 * padding),
+        ]
+
+    args = (np.pad(counts / counts.sum(), ((0, padding), (0, extra))), cuts)
+    result = minimize(
+        item_objective,
+        pack(tau, mu, s),
+        args=args,
+        jac=True,
+        method="L-BFGS-B",
+        options={"ftol": 1e-14, "gtol": 1e-9, "maxiter": 3000, "maxls": 50},
+    )
+
+    tau, mu, s = map(np.asarray, unpack(result.x, cuts + extra))
+    tau, mu, s = tau[:cuts], mu[:years].copy(), s[:years].copy()
+    cells, information, _ = item_system(tau, mu, s, counts)
+    step = np.linalg.solve(information, np.einsum("tc,tcp->p", counts, cells))
+    tau = tau + step[:cuts]
+    mu[1:] += step[cuts::2]
+    s[1:] += step[cuts + 1 :: 2]
+    value, score = item_objective(pack(tau, mu, s), *args)
+
+    if not np.max(np.abs(score)) < 1e-9:
+        raise RuntimeError(f"Invariance Score Did Not Converge: {result.message}")
+
+    sat = xlogy(counts, counts / counts.sum(axis=1, keepdims=True)).sum()
+    deviance = max(0.0, 2 * (sat + float(value) * counts.sum()))
+    return np.asarray(standardized_cuts(tau, mu[:, None], s[:, None])), mu, s, deviance

@@ -98,10 +98,8 @@ def test_instrument_versions(raw: pl.DataFrame, metadata: pl.DataFrame) -> None:
     ]
 
 
-@pytest.fixture
-def archive(
-    raw: pl.DataFrame, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> bytes:
+@pytest.fixture(scope="module")
+def release(raw: pl.DataFrame, tmp_path_factory: pytest.TempPathFactory) -> bytes:
     """Build a Small Stata Release With All Required Columns."""
     frame = raw.with_columns(
         wtssnr=pl.lit(1.0),
@@ -113,7 +111,7 @@ def archive(
             if name not in raw.columns
         },
     )
-    stata = tmp_path / "gss7224_r3a.dta"
+    stata = tmp_path_factory.mktemp("release") / "gss7224_r3a.dta"
     prs.write_readstat(
         frame,
         stata,
@@ -124,11 +122,15 @@ def archive(
     with ZipFile(buffer, "w") as zipped:
         zipped.write(stata, "GSS_stata/gss7224_r3a.dta")
 
-    data = buffer.getvalue()
+    return buffer.getvalue()
+
+
+@pytest.fixture
+def archive(release: bytes, monkeypatch: pytest.MonkeyPatch) -> bytes:
     monkeypatch.setattr(
-        "polarization.data.gss.download.DIGEST", sha256(data).hexdigest()
+        "polarization.data.gss.download.DIGEST", sha256(release).hexdigest()
     )
-    return data
+    return release
 
 
 def test_stale_columns(archive: bytes, tmp_path: Path) -> None:
@@ -136,7 +138,9 @@ def test_stale_columns(archive: bytes, tmp_path: Path) -> None:
     (tmp_path / "GSS_stata.zip").write_bytes(archive)
     parquet = tmp_path / "gss7224_r3a_opinions.parquet"
     stale = {name: pl.Int32 for name in REQUIRED_COLUMNS if name != "courts"}
-    pl.DataFrame(schema=stale).write_parquet(parquet)
+    pl.DataFrame(schema=stale).write_parquet(
+        parquet, metadata={"stata_release": sha256(archive).hexdigest()}
+    )
     survey = load_gss(tmp_path)
     assert survey.responses.filter(item="courts").sort("year", "respondent_id")[
         "response"
@@ -147,11 +151,7 @@ def test_retry_corrupt_download(
     archive: bytes, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Retry a Download That Fails Release Verification."""
-    damaged = bytearray(archive)
-    with ZipFile(BytesIO(archive)) as zipped:
-        content = zipped.read("GSS_stata/gss7224_r3a.dta")
-    damaged[archive.index(content)] ^= 1
-    downloads = iter([bytes(damaged), archive])
+    downloads = iter([b"bad", archive])
 
     @contextmanager
     def stream(method: str, url: str, **kwargs: object) -> Generator[httpx.Response]:

@@ -8,7 +8,7 @@ from scipy.stats import binom, kstest
 
 from polarization.data.simulated import SimulationConfig, simulate
 from polarization.data.survey import Survey
-from polarization.diagnostics.copula import pair_checks
+from polarization.diagnostics.copula import pair_checks, rejection_summary
 
 pytestmark = pytest.mark.assumptions
 
@@ -91,11 +91,20 @@ def test_t_copula_power(duplicate_within_psu: Callable[[Survey], Survey]) -> Non
     assert rejected >= 0.9 * len(p_values)
 
 
+def test_bonferroni_rejections() -> None:
+    """Count Only Probabilities Strictly Below the Familywise Cutoff."""
+    checks = pl.DataFrame({"p_value": [0.005, 0.01, 0.015, 0.5, 1.0]})
+    assert rejection_summary(checks, 0.05) == (5, 1)
+    assert rejection_summary(checks.clear(), 0.05) == (0, 0)
+
+
 @pytest.mark.parametrize("panel", ["gss_panel", "anes_panel"])
-def test_survey_copula(panel: str, request: pytest.FixtureRequest) -> None:
-    """Check Joint Fit Across the Balanced Panel With Familywise Error Control."""
+def test_panel_copula_checks(panel: str, request: pytest.FixtureRequest) -> None:
+    """Report Bonferroni Rejections Across All Eligible Pair-Years."""
     survey: Survey = request.getfixturevalue(panel)
     results = pair_checks(survey)
+    tested, rejected = rejection_summary(results)
+    print(f"{panel}: {rejected}/{tested} pair-years reject at 5% familywise")
     p = results["p_value"].to_numpy()
     eligible = survey.items.filter(pl.col("n_categories") >= 4).group_by("year").len()
     expected = eligible.select((pl.col("len") * (pl.col("len") - 1) // 2).sum()).item()

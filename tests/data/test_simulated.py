@@ -4,7 +4,6 @@ import numpy as np
 import pytest
 from scipy.special import ndtr
 
-from polarization.data.margins import univariate_margins
 from polarization.data.simulated import SimulationConfig, draw_parameters, simulate
 
 
@@ -44,11 +43,10 @@ def test_walk_uses_elapsed_years(config: SimulationConfig) -> None:
     assert np.allclose(truth.s, elapsed * config.delta_bar)
 
 
-@pytest.mark.slow
 def test_simulated_probabilities(config: SimulationConfig) -> None:
     """Match Each Year's Ordered Probit Margins."""
     survey, truth = simulate(config)
-    counts = univariate_margins(survey)
+    counts = survey.responses.group_by("year", "item", "response").len(name="n")
 
     for t, year in enumerate(truth.years):
         for j, item in enumerate(truth.items):
@@ -80,7 +78,6 @@ def test_missing_answers_keep_fielded_items(config: SimulationConfig) -> None:
     assert survey.responses.is_empty()
 
 
-@pytest.mark.slow
 def test_standardized_walk_innovations(config: SimulationConfig) -> None:
     """Recover Independent Unit Innovations From the True Departure-Year Kernel."""
     config = replace(config, years=tuple(range(1900, 2400, 2)), omega=0.03)

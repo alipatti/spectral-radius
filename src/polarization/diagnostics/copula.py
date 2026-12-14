@@ -77,7 +77,7 @@ def _fit(observed: np.ndarray) -> np.ndarray:
 def pair_checks(survey: Survey) -> pl.DataFrame:
     """Test Pair-Year Gaussian Copulas With Unrestricted Margins."""
     rows = []
-    for year, design in prepare_years(survey).items():
+    for design in prepare_years(survey):
         for left, right in combinations(np.flatnonzero(design.categories >= 4), 2):
             x, y = design.answers[[left, right]]
             joint = (x >= 0) & (y >= 0)
@@ -101,7 +101,12 @@ def pair_checks(survey: Survey) -> pl.DataFrame:
             df = len(a) * len(b) - len(a) - len(b)
             statistic = 2 * n_eff * rel_entr(table, p).sum()
             rows.append(
-                (year, design.items[left], design.items[right], chi2.sf(statistic, df))
+                (
+                    design.year,
+                    design.items[left],
+                    design.items[right],
+                    chi2.sf(statistic, df),
+                )
             )
     return pl.DataFrame(
         rows,
@@ -113,3 +118,9 @@ def pair_checks(survey: Survey) -> pl.DataFrame:
         },
         orient="row",
     )
+
+
+def rejection_summary(checks: pl.DataFrame, alpha: float = 0.05) -> tuple[int, int]:
+    """Count Tested Pairs and Bonferroni Rejections."""
+    tested = checks.height
+    return tested, int((checks["p_value"] < alpha / tested).sum()) if tested else 0

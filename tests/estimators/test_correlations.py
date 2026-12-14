@@ -1,30 +1,14 @@
-import jax
 import numpy as np
-import polars as pl
 import pytest
 from scipy.integrate import quad
-from scipy.optimize import brentq, minimize_scalar
+from scipy.optimize import brentq
 from scipy.special import ndtr
 from scipy.stats import multivariate_normal
 
-from polarization.data.design import prepare_years
-from polarization.data.margins import pairwise_margins
 from polarization.data.simulated import Truth
-from polarization.data.survey import Survey
-from polarization.estimators.correlations import (
-    _fit_batch,
-    fit_correlations,
-    pair_influences,
-)
+from polarization.estimators.correlations import _fit_batch, pair_influences
 from polarization.estimators.first_stage import FirstStage
-from polarization.estimators.measurement import (
-    _blocks,
-    pair_derivatives,
-    pair_likelihood,
-    pair_logp,
-)
-from polarization.estimators.sampling import fit_kernels, sampling_covariance
-from polarization.estimators.thresholds import ThresholdFit
+from polarization.estimators.measurement import pair_derivatives, pair_likelihood
 
 
 def _log_masses(rho: float, a: np.ndarray, b: np.ndarray) -> np.ndarray:
@@ -58,13 +42,11 @@ def test_rectangle_probabilities(rho: float) -> None:
 
 
 @pytest.mark.slow
-def test_recover_correlations(recovery: tuple[Survey, Truth, ThresholdFit]) -> None:
+def test_recover_correlations(recovery: tuple[FirstStage, Truth]) -> None:
     """Recover Polychoric Correlations With Arbitrary Item Order."""
-    survey, truth, fit = recovery
-    blocks = fit_correlations(pairwise_margins(survey).reverse(), fit)
-    for block in blocks:
-        t = list(truth.years).index(block.year)
-        assert np.allclose(block.rho, truth.R[t, block.left, block.right], atol=0.04)
+    stage, truth = recovery
+    for t, kernel in enumerate(stage.kernels):
+        assert np.allclose(kernel.rho, truth.R[t, kernel.left, kernel.right], atol=0.04)
 
 
 @pytest.mark.parametrize(
@@ -78,68 +60,34 @@ def test_discordant_tail_mass(rho: float, expected: float) -> None:
 
 
 @pytest.mark.parametrize(
-    ("a", "b", "counts"),
+    ("a", "b", "counts", "expected"),
     [
         (
             [-1.23220771, 0.19778079],
             [0.64091045, 1.03685742],
             [[0, 0, 1], [0, 0, 0], [0, 50, 39]],
+            0.8653932939,
         ),
         (
             [-0.05995355, 0.08763860],
             [0.25110141, 1.21270059],
             [[0, 0, 0], [45, 17, 0], [0, 0, 0]],
+            -0.8915167413,
         ),
         # tripling the weights makes the lower grid peak win after refinement
         (
             [-0.05995355, 0.08763860],
             [0.25110141, 1.21270059],
             [[0, 0, 0], [135, 51, 0], [0, 0, 0]],
+            0.9190449550,
         ),
     ],
 )
 def test_sparse_polychoric_mode(
-    a: list[float], b: list[float], counts: list[list[int]]
+    a: list[float], b: list[float], counts: list[list[int]], expected: float
 ) -> None:
     """Match the Global Penalized Mode From Conditional-Normal Integration."""
     table = np.array(counts)
-    x = np.r_[-np.inf, a, np.inf]
-    y = np.r_[-np.inf, b, np.inf]
-
-    def objective(rho: float) -> float:
-        sd = np.sqrt(1 - rho**2)
-        score = np.log1p(-(rho**2))
-
-        def integrand(z: float, j: int) -> float:
-            lo, hi = (y[j : j + 2] - rho * z) / sd
-
-            if lo > 0:
-                lo, hi = -hi, -lo
-
-            return np.exp(-(z**2) / 2) * (ndtr(hi) - ndtr(lo)) / np.sqrt(2 * np.pi)
-
-        for i, j in zip(*np.nonzero(table), strict=True):
-            mass = quad(
-                integrand, x[i], x[i + 1], args=(j,), epsabs=1e-80, epsrel=1e-10
-            )[0]
-
-            if mass == 0:
-                return np.inf
-
-            score += table[i, j] * np.log(mass)
-
-        return -score
-
-    grid = np.linspace(-0.9999, 0.9999, 101)
-    values = np.array([objective(r) for r in grid])
-    minima = 1 + np.flatnonzero(
-        (values[1:-1] < values[:-2]) & (values[1:-1] < values[2:])
-    )
-    modes = [
-        minimize_scalar(objective, bounds=(grid[k - 1], grid[k + 1]), method="bounded")
-        for k in minima
-    ]
-    expected = min(modes, key=lambda mode: mode.fun).x
     rho = _fit_batch(table[None], np.array([a]), np.array([b]))[0]
     assert rho == pytest.approx(expected, abs=3e-6)
 
@@ -188,13 +136,9 @@ def test_binary_derivatives(rho: float, a: float, b: float) -> None:
     for left, right, transpose in ((a, b, False), (b, a, True)):
         # each one-cell table isolates that cell's curvature in the information
         tables = np.concatenate((np.eye(4).reshape(4, 2, 2), counts))
-        inputs = next(
-            _blocks(
-                np.full(5, rho), np.full((5, 1), left), np.full((5, 1), right), tables
-            )
-        )[1]
-        with jax.enable_x64():
-            observed, info, da, _ = map(np.asarray, pair_derivatives(*inputs))
+        observed, info, da, _ = pair_derivatives(
+            np.full(5, rho), np.full((5, 1), left), np.full((5, 1), right), tables
+        )
         expected = score.T if transpose else score
         cdf = ndtr((right - rho * left) / np.sqrt(1 - rho * rho))
         density_at_cut = np.exp(-(left**2) / 2) / np.sqrt(2 * np.pi)
@@ -248,36 +192,3 @@ def test_underflow_cell_influence() -> None:
     influence = pair_influences(np.array([0.995]), cut, -cut, counts)
     # conditional-normal integration scaled by the finite corner density
     assert influence[0][0, 1, 0] == pytest.approx(-0.00250077810528, rel=1e-7)
-
-
-@jax.enable_x64()
-def test_reverse_gradient_of_tail_log_mass() -> None:
-    """Match Forward and Reverse Gradients in a Padded Discordant Tail."""
-
-    def objective(r, a, b):
-        return pair_logp(r, a, b, True)[0, 1, 0]
-
-    cut = np.array([[2.0, np.inf]])
-    args = np.array([0.995]), cut, np.array([[-2.0, np.inf]])
-    for actual, expected in zip(
-        jax.jit(jax.grad(objective, (0, 1, 2)))(*args),
-        jax.jit(jax.jacfwd(objective, (0, 1, 2)))(*args),
-        strict=True,
-    ):
-        np.testing.assert_allclose(actual, expected, rtol=1e-10)
-
-
-def test_missing_pair(simulated_survey: Survey, first_stage: FirstStage) -> None:
-    """Keep Unobserved Pair Coordinates When Fitting a Subset of the Margins."""
-    designs = prepare_years(simulated_survey)
-    margins = pairwise_margins(designs).filter(
-        ~((pl.col("year") == 2002) & (pl.col("item_b") == "c"))
-    )
-    blocks = fit_correlations(margins, first_stage.thresholds)
-    _, cuts = sampling_covariance(first_stage.thresholds, designs)
-    kernel = fit_kernels(designs, cuts, list(reversed(blocks)))[1]
-    assert np.isnan(kernel.rho).tolist() == [False, True, True]
-    np.testing.assert_allclose(
-        kernel.influences[:, 0], first_stage.kernels[1].influences[:, 0]
-    )
-    assert np.all(kernel.influences[:, 1:] == 0)

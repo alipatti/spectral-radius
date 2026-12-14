@@ -3,25 +3,26 @@ import polars as pl
 import pytest
 
 from polarization.data.survey import Survey
-from polarization.estimators.first_stage import FirstStage
+from polarization.estimators.sampling import KernelFit
 from polarization.estimators.two_stage import fit_two_stage
 
 
-def test_joint_kernel_draws(first_stage: FirstStage) -> None:
-    """Use Shared Cluster Multipliers and Center Each Squared Pair at Its Kernel."""
-    stage = first_stage
-    year = 1
+def test_joint_kernel_draws() -> None:
+    """Match the Joint Mean and Covariance of Squared Gaussian Multipliers."""
     a, b = np.triu_indices(3, 1)
-    z = stage.kernels[year].influences
-    rho = stage.kernels[year].rho
-    variance = (z**2).sum(axis=0)
-    assert np.allclose(stage.kernels[year].corrected[a, b], rho**2 - variance)
-    factor = stage.kernels[year].multiplier_factor
-    np.testing.assert_allclose(factor.T @ factor, z.T @ z)
-    multipliers = np.random.default_rng(13).standard_normal((24, len(factor)))
-    draws = stage.kernels[year].draw(np.random.default_rng(13), 24)
-    expected = (rho + multipliers @ factor) ** 2 - 2 * variance
-    assert np.allclose(draws[:, a, b], expected)
+    rho = np.array([0.2, 0.3, -0.1])
+    factors = np.array([[0.1, 0.2, 0.0], [-0.02, 0.01, 0.15]])
+    kernel = KernelFit(a, b, rho, factors, 3)
+    covariance = factors.T @ factors
+    draws = kernel.draw(np.random.default_rng(13), 50000)
+    pairs = draws[:, a, b]
+    assert np.allclose(pairs.mean(axis=0), rho**2 - covariance.diagonal(), atol=0.0015)
+    assert np.allclose(
+        np.cov(pairs.T),
+        2 * covariance**2 + 4 * np.outer(rho, rho) * covariance,
+        atol=0.0005,
+    )
+    assert np.allclose(kernel.corrected[a, b], rho**2 - covariance.diagonal())
     assert np.array_equal(draws, draws.transpose(0, 2, 1))
     assert (draws.diagonal(axis1=1, axis2=2) == 1).all()
 
@@ -52,4 +53,4 @@ def test_incomplete_survey(
     incomplete = Survey(survey.respondents, items, survey.responses.filter(keep))
 
     with pytest.raises(ValueError, match=message):
-        fit_two_stage(incomplete)
+        fit_two_stage(incomplete, np.random.default_rng(0))

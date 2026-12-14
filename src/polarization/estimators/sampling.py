@@ -2,11 +2,10 @@ from dataclasses import dataclass
 from functools import cached_property
 
 import numpy as np
-import polars as pl
 
 from polarization.data.design import SurveyYear
-from polarization.estimators.correlations import PairBlock
-from polarization.estimators.thresholds import CutInfluence, ThresholdFit
+from polarization.estimators.correlations import fitted_pairs
+from polarization.estimators.thresholds import CutInfluence, ItemFit
 from polarization.estimators.walk import ScaleObservations
 
 
@@ -49,105 +48,94 @@ class KernelFit:
         return self.matrix((self.rho + delta) ** 2 - 2 * self.variance)
 
 
-def fit_kernels(
-    clusters: dict[int, SurveyYear],
+def fit_year_kernel(
+    cluster: SurveyYear,
+    fits: dict[str, ItemFit],
     cuts: dict[tuple[int, str], CutInfluence],
-    blocks: list[PairBlock],
-) -> tuple[KernelFit, ...]:
-    """Aggregate Pair Influences in Upper-Triangle Order Within Each Year."""
-    results = []
-    cluster_rows = _cluster_rows(clusters)
-    for year, cluster in clusters.items():
-        items = cluster.items
-        first, second = np.triu_indices(len(items), 1)
-        pair_index = np.zeros((len(items), len(items)), dtype=np.intp)
-        pair_index[first, second] = np.arange(len(first))
-        rho = np.full(len(first), np.nan)
-        totals = np.zeros((len(cluster.strata), len(first)))
-        widths = cluster.categories - 1
-        offsets_by_item = np.r_[0, np.cumsum(widths)]
-        sensitivity = np.zeros((offsets_by_item[-1], len(first)))
-        for block in blocks:
-            if block.year != year:
-                continue
-            left, right = block.left, block.right
-            indices = pair_index[left, right]
-            rho[indices] = block.rho
-            for row, (i, j, col) in enumerate(zip(left, right, indices, strict=True)):
-                sensitivity[offsets_by_item[i] : offsets_by_item[i + 1], col] = (
-                    block.da[row, : widths[i]]
-                )
-                sensitivity[offsets_by_item[j] : offsets_by_item[j + 1], col] = (
-                    block.db[row, : widths[j]]
-                )
-            a, b = cluster.answers[left], cluster.answers[right]
-            scores = block.cell[np.arange(len(left))[:, None], a, b]
-            totals[:, indices] = cluster.cluster_totals(
-                np.where((a >= 0) & (b >= 0), scores, 0).T
-            )
-
-        projected = np.zeros(
-            (max(r.stop for r in cluster_rows.values()), offsets_by_item[-1])
+    cluster_rows: dict[int, slice],
+) -> KernelFit:
+    """Estimate and Linearize the Annual Upper Triangle."""
+    items = cluster.items
+    first, second = np.triu_indices(len(items), 1)
+    rho = np.full(len(first), np.nan)
+    totals = np.zeros((len(cluster.strata), len(first)))
+    widths = cluster.categories - 1
+    offsets_by_item = np.r_[0, np.cumsum(widths)]
+    sensitivity = np.zeros((offsets_by_item[-1], len(first)))
+    for indices, estimates, cell, da, db in fitted_pairs(cluster, fits, first, second):
+        left, right = first[indices], second[indices]
+        rho[indices] = estimates
+        for row, (i, j, col) in enumerate(zip(left, right, indices, strict=True)):
+            sensitivity[offsets_by_item[i] : offsets_by_item[i + 1], col] = da[
+                row, : widths[i]
+            ]
+            sensitivity[offsets_by_item[j] : offsets_by_item[j + 1], col] = db[
+                row, : widths[j]
+            ]
+        a, b = cluster.answers[left], cluster.answers[right]
+        scores = cell[np.arange(len(left))[:, None], a, b]
+        totals[:, indices] = cluster.cluster_totals(
+            np.where((a >= 0) & (b >= 0), scores, 0).T
         )
-        for i, item in enumerate(items):
-            cut = cuts[year, item]
-            projected[cut.rows, offsets_by_item[i] : offsets_by_item[i + 1]] = (
-                cut.scores @ cut.jacobian
-            )
-        own = cluster_rows[year]
-        totals += projected[own] @ sensitivity
-        outside = np.vstack((projected[: own.start], projected[own.stop :]))
-        active = np.any(outside != 0, axis=0)
 
-        if active.any():
-            # compress the independent Gaussian multipliers from other survey years
-            shared = outside[:, active]
-            eigenvalues, basis = np.linalg.eigh(shared.T @ shared)
-            factor = (basis * np.sqrt(eigenvalues.clip(min=0))) @ basis.T
-            totals = np.vstack((totals, factor @ sensitivity[active]))
+    projected = np.zeros(
+        (max(r.stop for r in cluster_rows.values()), offsets_by_item[-1])
+    )
+    for i, item in enumerate(items):
+        cut = cuts[cluster.year, item]
+        projected[cut.rows, offsets_by_item[i] : offsets_by_item[i + 1]] = (
+            cut.scores @ cut.jacobian
+        )
+    own = cluster_rows[cluster.year]
+    totals += projected[own] @ sensitivity
+    outside = np.vstack((projected[: own.start], projected[own.stop :]))
+    active = np.any(outside != 0, axis=0)
 
-        results.append(KernelFit(first, second, rho, totals, len(items)))
+    if active.any():
+        # compress the independent Gaussian multipliers from other survey years
+        shared = outside[:, active]
+        eigenvalues, basis = np.linalg.eigh(shared.T @ shared)
+        factor = (basis * np.sqrt(eigenvalues.clip(min=0))) @ basis.T
+        totals = np.vstack((totals, factor @ sensitivity[active]))
 
-    return tuple(results)
+    return KernelFit(first, second, rho, totals, len(items))
 
 
-def _cluster_rows(clusters: dict[int, SurveyYear]) -> dict[int, slice]:
-    ends = np.r_[0, np.cumsum([len(clusters[y].strata) for y in sorted(clusters)])]
-    return {y: slice(ends[i], ends[i + 1]) for i, y in enumerate(sorted(clusters))}
+def cluster_rows(years: tuple[SurveyYear, ...]) -> dict[int, slice]:
+    ends = np.r_[0, np.cumsum([len(year.strata) for year in years])]
+    return {year.year: slice(ends[i], ends[i + 1]) for i, year in enumerate(years)}
 
 
 def sampling_covariance(
-    thresholds: ThresholdFit, clusters: dict[int, SurveyYear]
+    fits: dict[str, ItemFit], years: tuple[SurveyYear, ...], rows: dict[int, slice]
 ) -> tuple[ScaleObservations, dict[tuple[int, str], CutInfluence]]:
-    """Project Clustered Category Counts Onto Fitted Scales and Standardized Cuts."""
-    index = thresholds.scales.filter(
-        pl.col("year") != pl.col("year").min().over("item")
-    ).drop_nulls("s")
-    positions = {
-        key: i for i, key in enumerate(index.select("year", "item").iter_rows())
-    }
+    """Align Identified Post-Base Values and Their Cluster Influences."""
     counts = {}
-    for year, design in clusters.items():
+    for design in years:
         adjusted = design.cluster_totals(design.indicators)
         for k, item in enumerate(design.items):
-            counts[year, item] = adjusted[:, design.offsets[k] : design.offsets[k + 1]]
-    rows = _cluster_rows(clusters)
-    n = sum(len(c.strata) for c in clusters.values())
-    scales = np.zeros((n, len(index)))
+            counts[design.year, item] = adjusted[
+                :, design.offsets[k] : design.offsets[k + 1]
+            ]
+
+    n = sum(len(year.strata) for year in years)
+    year_index = {year.year: t for t, year in enumerate(years)}
+    observations = []
     cuts = {}
+    for j, (item, fit) in enumerate(fits.items()):
+        adjusted = [counts[y, item] for y in fit.years]
+        cut, scale = fit.linearize(adjusted, [rows[y] for y in fit.years], n)
+        cuts.update({(fit.years[t], item): influence for t, influence in cut.items()})
+        parameters = fit.anchored_parameters()
+        for t, influence in scale.items():
+            observations.append(
+                (year_index[fit.years[t]], j, parameters[t, 1], influence)
+            )
 
-    for item, fit in thresholds.items.items():
-        years = fit.years
-        adjusted = [counts[y, item] for y in years]
-        cut, scale = fit.linearize(adjusted, [rows[y] for y in years], n)
-        for t, year in enumerate(years):
-            cuts[year, item] = cut[t]
-            if (year, item) in positions:
-                scales[:, positions[year, item]] = scale[t]
-
-    return ScaleObservations(
-        index["s"].to_numpy(),
-        np.searchsorted(sorted(clusters), index["year"]),
-        np.searchsorted(sorted(thresholds.items), index["item"]),
-        scales.T @ scales,
-    ), cuts
+    observations.sort(key=lambda entry: entry[:2])
+    t, j, values = (
+        np.array([row[k] for row in observations], dtype=dtype)
+        for k, dtype in enumerate((int, int, float))
+    )
+    factors = np.array([row[3] for row in observations]).reshape(len(values), n)
+    return ScaleObservations(values, t, j, factors @ factors.T), cuts
