@@ -1,14 +1,17 @@
 import numpy as np
+import polars as pl
 import pytest
 
-from polarization.estimands import estimands
 from polarization.estimators.first_stage import FirstStage
 from polarization.estimators.two_stage import fit_walk
 from polarization.estimators.walk import HyperparameterPosterior
 from polarization.reporting import (
+    changes,
+    estimand_draws,
     estimand_quantiles,
+    growth_summary,
     hyperparameter_summary,
-    yearly_quantiles,
+    yearly_summary,
 )
 
 
@@ -25,20 +28,36 @@ def test_weighted_hyperparameter_summaries() -> None:
     assert posterior.ess == pytest.approx(1.6)
 
 
-def test_yearly_quantiles_pool_unequal_batches() -> None:
-    """Pool All Draws Before Taking Quantiles."""
-    paths = np.log([[1.0], [3.0], [8.0]])
-    kernels = np.ones((3, 1, 1))
-    table = yearly_quantiles(
-        2000,
-        [
-            estimands(paths[:1], kernels[:1]),
-            estimands(paths[1:], kernels[1:]),
-        ],
+def test_yearly_summary_pools_draws() -> None:
+    """Take Quantiles Over All Draws Within a Year and Estimand."""
+    draws = pl.DataFrame(
+        {
+            "year": [2000] * 3,
+            "estimand": ["trace"] * 3,
+            "draw": [0, 1, 2],
+            "value": [1.0, 3.0, 8.0],
+        }
     )
     np.testing.assert_allclose(
-        table.filter(estimand="trace").select("p05", "p50", "p95"), [[1.2, 3.0, 7.5]]
+        yearly_summary(draws).select("p05", "p50", "p95"), [[1.2, 3.0, 7.5]]
     )
+
+
+def test_changes_use_log_ratios_or_differences() -> None:
+    """Measure Multiplicative Estimands in Logs and Additive Ones in Levels."""
+    draws = pl.DataFrame(
+        {
+            "year": [2002, 2000, 2002, 2000],
+            "estimand": ["trace", "trace", "concentration", "concentration"],
+            "draw": [0, 0, 0, 0],
+            "value": [6.0, 2.0, 0.5, 0.2],
+        }
+    )
+    result = changes(draws).filter(year=2002).sort("estimand")
+    np.testing.assert_allclose(result["value"], [0.3, np.log(3)])
+    growth = growth_summary(draws).sort("estimand")
+    assert growth["year"].to_list() == [2002, 2002]
+    np.testing.assert_allclose(growth["p50"], [0.3, np.log(3)])
 
 
 def test_scale_split_matches_draws(first_stage: FirstStage) -> None:
@@ -66,3 +85,13 @@ def test_scale_split_matches_draws(first_stage: FirstStage) -> None:
         )
         full = report.filter(year=year, estimand="squared_norm")
         assert full["binary_scale_variance_share"].item() == pytest.approx(share)
+
+
+def test_estimand_draws_shape(first_stage: FirstStage) -> None:
+    """Return One Row per Year, Functional, and Draw."""
+    fit = fit_walk(first_stage, np.random.default_rng(1), hyper_draws=128)
+    draws = estimand_draws(fit, np.random.default_rng(2), 30)
+    counts = draws.group_by("year", "estimand").len()
+    assert counts.height == len(first_stage.years) * draws["estimand"].n_unique()
+    assert (counts["len"] == 30).all()
+    assert {"squared_norm", "mean_log_variance"} <= set(draws["estimand"])

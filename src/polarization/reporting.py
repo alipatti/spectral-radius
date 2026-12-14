@@ -4,32 +4,157 @@ import numpy as np
 import polars as pl
 
 from polarization.estimands import Estimands, estimands, squared_norm
+from polarization.estimators.sampling import KernelFit
 from polarization.estimators.thresholds import ItemFit
 from polarization.estimators.two_stage import TwoStageFit
 from polarization.estimators.walk import HyperparameterPosterior
 
+BATCH = 128
 
-def yearly_quantiles(
-    year: int,
-    batches: list[Estimands],
-    identifying_norms: list[np.ndarray] | None = None,
+# changes since the base year are differences for these and log ratios otherwise
+ADDITIVE = frozenset({"concentration", "mean_log_variance"})
+
+_FIXED_BINARY = "fixed_binary_squared_norm"
+_REPORTED = (*(field.name for field in fields(Estimands)), "identifying_squared_norm")
+
+
+def _year_draws(
+    log_scales: np.ndarray,
+    kernel: KernelFit,
+    identifying: np.ndarray,
+    rng: np.random.Generator,
+) -> dict[str, np.ndarray]:
+    """Evaluate Functionals on One Year's Scale Draws With Matched Kernel Draws."""
+    median_scales = np.exp(np.median(log_scales, axis=0))
+    parts: dict[str, list[np.ndarray]] = {}
+
+    for start in range(0, len(log_scales), BATCH):
+        chunk = log_scales[start : start + BATCH]
+        kernels = kernel.draw(rng, len(chunk))
+        variances = np.exp(chunk)
+        values = {
+            **vars(estimands(chunk, kernels)),
+            "identifying_squared_norm": squared_norm(
+                np.where(identifying, variances, 0), kernels
+            ),
+            _FIXED_BINARY: squared_norm(
+                np.where(identifying, variances, median_scales), kernels
+            ),
+            "mean_log_variance": chunk.mean(axis=-1),
+        }
+
+        for name, value in values.items():
+            parts.setdefault(name, []).append(value)
+
+    return {name: np.concatenate(value) for name, value in parts.items()}
+
+
+def estimand_draws(
+    fit: TwoStageFit,
+    rng: np.random.Generator,
+    size: int = 4000,
 ) -> pl.DataFrame:
-    """Summarize Matched Estimand Draws Across All Batches of a Year."""
-    draws = {
-        field.name: [getattr(batch, field.name) for batch in batches]
-        for field in fields(Estimands)
-    }
+    """Draw Every Functional by Year in Long Form.
 
-    if identifying_norms is not None:
-        draws["identifying_squared_norm"] = identifying_norms
-
-    rows = [
-        (year, name, *np.quantile(np.concatenate(parts), [0.05, 0.5, 0.95]))
-        for name, parts in draws.items()
+    Scale paths and kernels are drawn jointly, so draws with the same index
+    match across functionals and years. Items without scale observations, such
+    as binary or freed items, count as non-identifying.
+    """
+    paths = fit.posterior.draw(rng, size)
+    stage = fit.first_stage
+    identifying = np.isin(np.arange(len(stage.items)), stage.scales.item_index)
+    frames = [
+        pl.DataFrame(
+            {
+                "year": year,
+                "estimand": name,
+                "draw": np.arange(size),
+                "value": value,
+            }
+        )
+        for t, (year, kernel) in enumerate(
+            zip(stage.years.tolist(), stage.kernels, strict=True)
+        )
+        for name, value in _year_draws(paths[:, t], kernel, identifying, rng).items()
     ]
-    return pl.DataFrame(
-        rows, schema=["year", "estimand", "p05", "p50", "p95"], orient="row"
-    ).sort("estimand")
+    return pl.concat(frames)
+
+
+def _keys(frame: pl.DataFrame, *dropped: str) -> list[str]:
+    return [name for name in frame.columns if name not in {*dropped, "value"}]
+
+
+def changes(draws: pl.DataFrame) -> pl.DataFrame:
+    """Express Each Draw Relative to Its First Year."""
+    value = pl.col("value")
+    base = value.sort_by("year").first().over(_keys(draws, "year"))
+    additive = pl.col("estimand").is_in(list(ADDITIVE))
+    return draws.with_columns(
+        pl.when(additive).then(value - base).otherwise((value / base).log())
+    )
+
+
+def yearly_summary(draws: pl.DataFrame) -> pl.DataFrame:
+    """Summarize Draws by Their 5th, 50th, and 95th Percentiles."""
+    value = pl.col("value")
+    return (
+        draws.group_by(_keys(draws, "draw"), maintain_order=True)
+        .agg(
+            p05=value.quantile(0.05, "linear"),
+            p50=value.quantile(0.5, "linear"),
+            p95=value.quantile(0.95, "linear"),
+        )
+        .sort(_keys(draws, "draw"))
+    )
+
+
+def growth_summary(draws: pl.DataFrame) -> pl.DataFrame:
+    """Summarize Changes From the First to the Last Year."""
+    year = pl.col("year")
+    return yearly_summary(
+        changes(draws).filter(year == year.max().over(_keys(draws, "year", "draw")))
+    )
+
+
+# typst markup for the estimands shown in tables, in display order
+TABLE_LABELS = {
+    "squared_norm": "$norm(Sigma_t)^2$",
+    "trace": "$tr Sigma_t$",
+    "concentration": "$P(R_t)$",
+    "mean_log_variance": "Mean $log sigma_(t j)^2$",
+}
+
+
+def growth_table(growth: pl.DataFrame) -> pl.DataFrame:
+    """Lay Out Growth Intervals by Estimand and Spec Under Display Names."""
+    order = pl.Enum(list(TABLE_LABELS.values()))
+    return (
+        growth.filter(pl.col("estimand").is_in(list(TABLE_LABELS)))
+        .with_columns(pl.col("estimand").replace_strict(TABLE_LABELS).cast(order))
+        .sort("estimand", "spec")
+        .select(
+            pl.col("estimand").cast(pl.String).alias("Estimand"),
+            pl.col("label").cast(pl.String).alias("Spec"),
+            pl.col("p50").alias("Median"),
+            pl.col("p05").alias("5%"),
+            pl.col("p95").alias("95%"),
+        )
+    )
+
+
+def shift_numbers(growth: pl.DataFrame) -> dict[str, dict[str, float]]:
+    """Give the Range of Median Growth Shifts Relative to the Baseline Spec."""
+    median = pl.col("p50")
+    shifts = (
+        growth.filter(pl.col("estimand").is_in(list(TABLE_LABELS)))
+        .with_columns(
+            shift=median / median.sort_by("spec").first().over("estimand") - 1
+        )
+        .filter(pl.col("spec").to_physical() > 0)
+        .group_by("estimand")
+        .agg(min=pl.col("shift").min(), max=pl.col("shift").max())
+    )
+    return {row.pop("estimand"): row for row in shifts.iter_rows(named=True)}
 
 
 def estimand_quantiles(
@@ -45,40 +170,25 @@ def estimand_quantiles(
     has undefined share. This finite-draw sensitivity can be negative, and
     the population variance need not exist under flat dispersion priors.
     """
-    paths = fit.posterior.draw(rng, size)
-    stage = fit.first_stage
-    identifying = np.array([stage.thresholds[j].a.shape[1] >= 2 for j in stage.items])
-    results = []
-    for t, (year, kernel) in enumerate(zip(stage.years, stage.kernels, strict=True)):
-        batches = []
-        subnorms = []
-        fixed_norms = []
-        median_scales = np.exp(np.median(paths[:, t], axis=0))
-
-        for start in range(0, size, 128):
-            chunk = paths[start : start + 128, t]
-            kernels = kernel.draw(rng, len(chunk))
-            batches.append(estimands(chunk, kernels))
-            variances = np.exp(chunk)
-            subnorms.append(squared_norm(np.where(identifying, variances, 0), kernels))
-            fixed_norms.append(
-                squared_norm(np.where(identifying, variances, median_scales), kernels)
-            )
-
-        full = np.concatenate([batch.squared_norm for batch in batches])
-        share = (
-            1 - np.var(np.concatenate(fixed_norms)) / np.var(full)
-            if np.ptp(full)
-            else None
+    draws = estimand_draws(fit, rng, size)
+    wide = draws.pivot("estimand", index=["year", "draw"], values="value")
+    full = pl.col("squared_norm")
+    shares = wide.group_by("year").agg(
+        share=pl.when(full.max() > full.min()).then(
+            1 - pl.col(_FIXED_BINARY).var() / full.var()
         )
-        results.append(
-            yearly_quantiles(year, batches, subnorms).with_columns(
-                binary_scale_variance_share=pl.when(
-                    pl.col("estimand") == "squared_norm"
-                ).then(pl.lit(share, pl.Float64))
-            )
+    )
+    return (
+        yearly_summary(draws.filter(pl.col("estimand").is_in(_REPORTED)))
+        .join(shares, on="year", how="left", validate="m:1")
+        .with_columns(
+            binary_scale_variance_share=pl.when(
+                pl.col("estimand") == "squared_norm"
+            ).then("share")
         )
-    return pl.concat(results)
+        .drop("share")
+        .sort("year", "estimand")
+    )
 
 
 def kernel_diagnostics(fit: TwoStageFit) -> pl.DataFrame:
