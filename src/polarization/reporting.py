@@ -3,18 +3,30 @@ from dataclasses import fields
 import numpy as np
 import polars as pl
 
-from polarization.estimands import Estimands, estimands
+from polarization.estimands import Estimands, estimands, squared_norm
 from polarization.estimators.thresholds import ItemFit
 from polarization.estimators.two_stage import TwoStageFit
 from polarization.estimators.walk import HyperparameterPosterior
 
 
-def yearly_quantiles(year: int, batches: list[Estimands]) -> pl.DataFrame:
+def yearly_quantiles(
+    year: int,
+    batches: list[Estimands],
+    identifying_norms: list[np.ndarray] | None = None,
+) -> pl.DataFrame:
     """Summarize Matched Estimand Draws Across All Batches of a Year."""
-    rows = []
-    for field in fields(Estimands):
-        samples = np.concatenate([getattr(batch, field.name) for batch in batches])
-        rows.append((year, field.name, *np.quantile(samples, [0.05, 0.5, 0.95])))
+    draws = {
+        field.name: [getattr(batch, field.name) for batch in batches]
+        for field in fields(Estimands)
+    }
+
+    if identifying_norms is not None:
+        draws["identifying_squared_norm"] = identifying_norms
+
+    rows = [
+        (year, name, *np.quantile(np.concatenate(parts), [0.05, 0.5, 0.95]))
+        for name, parts in draws.items()
+    ]
     return pl.DataFrame(
         rows, schema=["year", "estimand", "p05", "p50", "p95"], orient="row"
     ).sort("estimand")
@@ -25,17 +37,47 @@ def estimand_quantiles(
     rng: np.random.Generator,
     size: int = 4000,
 ) -> pl.DataFrame:
-    """Summarize Yearly Functionals Over Joint Kernel and Scale Draws."""
+    """Report Quantiles and the Binary Scale Variance Share of the Full Squared Norm.
+
+    The share is one minus the ratio of empirical variances with binary log
+    scales fixed at their yearly posterior medians versus varying. Both use
+    the same draws of kernels and identifying scales. A constant full norm
+    has undefined share. This finite-draw sensitivity can be negative, and
+    the population variance need not exist under flat dispersion priors.
+    """
     paths = fit.posterior.draw(rng, size)
+    stage = fit.first_stage
+    identifying = np.array([stage.thresholds[j].a.shape[1] >= 2 for j in stage.items])
     results = []
-    for t, (year, kernel) in enumerate(
-        zip(fit.first_stage.years, fit.first_stage.kernels, strict=True)
-    ):
+    for t, (year, kernel) in enumerate(zip(stage.years, stage.kernels, strict=True)):
         batches = []
+        subnorms = []
+        fixed_norms = []
+        median_scales = np.exp(np.median(paths[:, t], axis=0))
+
         for start in range(0, size, 128):
             chunk = paths[start : start + 128, t]
-            batches.append(estimands(chunk, kernel.draw(rng, len(chunk))))
-        results.append(yearly_quantiles(year, batches))
+            kernels = kernel.draw(rng, len(chunk))
+            batches.append(estimands(chunk, kernels))
+            variances = np.exp(chunk)
+            subnorms.append(squared_norm(np.where(identifying, variances, 0), kernels))
+            fixed_norms.append(
+                squared_norm(np.where(identifying, variances, median_scales), kernels)
+            )
+
+        full = np.concatenate([batch.squared_norm for batch in batches])
+        share = (
+            1 - np.var(np.concatenate(fixed_norms)) / np.var(full)
+            if np.ptp(full)
+            else None
+        )
+        results.append(
+            yearly_quantiles(year, batches, subnorms).with_columns(
+                binary_scale_variance_share=pl.when(
+                    pl.col("estimand") == "squared_norm"
+                ).then(pl.lit(share, pl.Float64))
+            )
+        )
     return pl.concat(results)
 
 

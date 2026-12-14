@@ -12,6 +12,12 @@ def test_estimand_summaries(first_stage: FirstStage) -> None:
     assert frame["year"].unique().sort().to_list() == first_stage.years.tolist()
     assert all(
         set(group["estimand"])
-        == {"squared_norm", "trace", "concentration", "reinforcement"}
+        == {
+            "identifying_squared_norm",
+            "squared_norm",
+            "trace",
+            "concentration",
+            "reinforcement",
+        }
         for group in frame.partition_by("year")
     )
