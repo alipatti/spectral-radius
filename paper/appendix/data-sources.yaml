@@ -18,10 +18,11 @@
   Items: 26, 17 with 4+ categories
   Panel: Several
   Download: Web form
-  Design: 2020 and 2024 only so far
+  Design: PSU and strata from 1996, PSU only in 2008
   Notes: >-
     The main political survey, used by Abramowitz and Saunders, Baldassarri and Gelman, and Hill and Tausanovitch.
-    The cumulative file has no design variables, but each year's time-series file does, so the loader should pull those.
+    The cumulative file has no design variables, so the loader pulls them from each year's time-series file.
+    The 2008 strata are suppressed in the public release and sit in an errata spreadsheet that we have not yet fetched.
     Mode changes in 2012 and 2020 coincide with the recent trend.
 
 - Group: US candidates

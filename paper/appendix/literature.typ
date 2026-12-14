@@ -1,13 +1,10 @@
 #import "@ali/template:0.3.0" as ali
 #import ali: cov
-#show: ali.paper
-#set document(title: [Reconciling Literature], author: "Alistair Pattison", date: datetime.today())
-// footnotes flag open issues. this rule must come before any page content
-#show footnote.entry: set text(fill: red)
-#title()
+
+= Literature <sec:literature>
 
 Existing papers disagree about whether mass opinion has polarized.
-Each paper's statistic is a functional of the latent model in `latent.typ`: the thresholds $tau$, the means $mu_t$, and the covariances $Sigma_t = D_t R_t D_t$.
+Each paper's statistic is a functional of the latent model of @sec:model: the thresholds $tau$, the means $mu_t$, and the covariances $Sigma_t = D_t R_t D_t$.
 #footnote[The functionals are my reading of each method. Check every subsection against the full text.]
 For groups $g$, the covariance splits as $Sigma_t = W_t + B_t$ with
 $
@@ -21,9 +18,9 @@ $
 $
 Tildes denote coded-scale counterparts, e.g. $tilde(R)_t$ is the correlation matrix of the coded responses $tilde(x)_(t i)$.
 
-= Known Results
+== Known Results
 
-== #ali.tcite(<dimaggio-evans-bryson-1996-polarized>)
+=== #ali.tcite(<dimaggio-evans-bryson-1996-polarized>)
 
 Opinion is polarized if it is far apart (dispersion), massed at the poles (bimodality), predictable across items (constraint), and different across groups (divergence).
 From the GSS and the ANES they compute
@@ -39,7 +36,7 @@ On the latent scale, kurtosis depends only on $kappa_(t j)$, constraint increase
 Little changes from 1972 to 1994 except abortion.
 #ali.tcite(<evans-2003-update>) finds the same through 2000, and #ali.tcite(<fiorina-abrams-pope-2005-culture-war>) make the same case from item margins.
 
-== #ali.tcite(<abramowitz-saunders-2008-polarization-myth>)
+=== #ali.tcite(<abramowitz-saunders-2008-polarization-myth>)
 
 Sum each respondent's issue positions into one liberal--conservative scale.
 The public is polarized if this scale is spread out and the parties sit far apart on it, especially among the engaged.
@@ -53,7 +50,7 @@ for Democrats $D$ and Republicans $R$, overall and among the engaged.
 Both grow through 2004, most among the engaged.
 #footnote[Choose GSS items that match their ANES scale.]
 
-== #ali.tcite(<baldassarri-gelman-2008-partisans-without-constraint>)
+=== #ali.tcite(<baldassarri-gelman-2008-partisans-without-constraint>)
 
 Issue partisanship is how well party predicts an issue position, and issue alignment is how well one issue predicts another.
 For a two-party split, these are
@@ -71,7 +68,7 @@ Partisanship rises from 1972 to 2004 while alignment barely moves.
 #ali.tcite(<kozlowski-murphy-2021-issue-alignment>) extend the series to 2016 and find that alignment rises after 2004.
 #footnote[Check whether Kozlowski and Murphy use the same statistic and data.]
 
-== #ali.tcite(<dellaposta-2020-pluralistic-collapse>)
+=== #ali.tcite(<dellaposta-2020-pluralistic-collapse>)
 
 Treat each GSS item as a node and link items by the strength of their correlation.
 Polarization is consolidation: Separate clusters of opinion merge into a few large ones.
@@ -84,7 +81,7 @@ and the statistics are graph functionals of $A_t$, such as its mean and its clus
 
 Beliefs consolidate from 1972 to 2016, though alignment among the most politicized issues does not rise.
 
-== #ali.tcite(<desmet-wacziarg-2021-cultural-divide>)
+=== #ali.tcite(<desmet-wacziarg-2021-cultural-divide>)
 
 Heterogeneity is the chance that two random respondents answer differently, and the divide between groups is the share of it that group membership explains (the fixation index).
 They compute
@@ -101,7 +98,7 @@ $
 
 Heterogeneity rises recently, and the between-group share is tiny (0.5 to 3 percent) but rising for religion and politics.
 
-== #ali.tcite(<bertrand-kamenica-2023-coming-apart>)
+=== #ali.tcite(<bertrand-kamenica-2023-coming-apart>)
 
 Groups are distant when attitudes predict membership, measured by a classifier's out-of-sample accuracy.
 With a common within-group covariance and equal group sizes, the Bayes classifier gives
@@ -114,12 +111,12 @@ a monotone function of the Mahalanobis distance between the group means.
 
 Distance is mostly constant, except that social attitudes predict ideology better over time.
 
-= Disagreements
+== Disagreements
 
 All of these papers use coded responses, which carry the rescaling and drift biases of the naive estimator, and Pearson correlations of skewed items shrink as margins drift.
 Comparing each coded statistic with its latent version removes this channel first.
 
-== Flat Margins Versus Spreading Scales
+=== Flat Margins Versus Spreading Scales
 
 #ali.tcite(<dimaggio-evans-bryson-1996-polarized>) find flat item variances and #ali.tcite(<abramowitz-saunders-2008-polarization-myth>) a spreading summed scale.
 Both can hold, since
@@ -129,7 +126,7 @@ $
 and the second term grows with correlations even when every variance is fixed.
 We split the growth of the scale into these two terms.
 
-== Rising Partisanship Versus Tiny Between-Group Shares
+=== Rising Partisanship Versus Tiny Between-Group Shares
 
 #ali.tcite(<baldassarri-gelman-2008-partisans-without-constraint>) find strong partisanship and #ali.tcite(<desmet-wacziarg-2021-cultural-divide>) tiny between-group shares.
 For a party split these are one object, since $rho_(t j)^2 = B_(t, j j) slash Sigma_(t, j j)$: A correlation of 0.2 is a share of 4 percent.
@@ -143,7 +140,7 @@ $
 and with two groups $B$ has rank one, so $P(B) = 1$ while $P(Sigma)$ is small.
 We report the joint share next to the per-item one.
 
-== Flat Alignment Versus Consolidation
+=== Flat Alignment Versus Consolidation
 
 #ali.tcite(<baldassarri-gelman-2008-partisans-without-constraint>) find flat alignment, while #ali.tcite(<dellaposta-2020-pluralistic-collapse>) and #ali.tcite(<kozlowski-murphy-2021-issue-alignment>) find consolidation and rising alignment.
 Mean correlation is first order in the off-diagonal entries of $R$, while concentration is second order:
@@ -154,14 +151,14 @@ A few strengthening correlations can move concentration and network structure wi
 The papers also differ in items (a few ANES issues versus all GSS items) and end year (2004 versus 2016).
 We compute both statistics on the same items and years.
 
-== Flat Predictability Versus Growing Gaps
+=== Flat Predictability Versus Growing Gaps
 
 #ali.tcite(<bertrand-kamenica-2023-coming-apart>) find flat predictability and #ali.tcite(<abramowitz-saunders-2008-polarization-myth>) a growing party gap.
 The gap is measured along a fixed axis, and predictability relative to $W_t$.
 If within-group disagreement rotates onto the between-group axis ($cos theta$ rises), the gap can grow while the Mahalanobis distance stays flat.
 We report that distance next to $cos theta$.
 
-= Other Data
+== Other Data
 
 - _Elites_:
   #ali.tcite(<hill-tausanovitch-2015-disconnect>) compare ideal-point dispersion $v^top Sigma_t v$ in the public and Congress, #ali.tcite(<mccarty-poole-rosenthal-2006-polarized-america>) measure congressional polarization, and #ali.tcite(<gentzkow-shapiro-taddy-2019-congressional-speech>) measure it in speech.
@@ -174,5 +171,3 @@ We report that distance next to $cos theta$.
 
 - _Affect_:
   #ali.tcite(<iyengar-etal-2019-affective-polarization>) review polarization in feelings toward the other party rather than in opinions.
-
-#bibliography("literature.yaml")

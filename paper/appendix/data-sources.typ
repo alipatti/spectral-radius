@@ -1,9 +1,6 @@
 #import "@ali/template:0.3.0" as ali
-#show: ali.paper
-#set document(title: [Data Sources], author: "Alistair Pattison", date: datetime.today())
-// footnotes flag open issues. this rule must come before any page content
-#show footnote.entry: set text(fill: red)
-#title()
+
+= Data Sources <sec:data-sources>
 
 #let sources = yaml("data-sources.yaml")
 
@@ -29,7 +26,7 @@ Among the candidates, only the European Social Survey and British Social Attitud
   caption: [Data Sources],
 )
 
-= Notes
+== Notes
 
 #list(
   tight: false,
