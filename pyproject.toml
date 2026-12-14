@@ -5,6 +5,8 @@ description = "Latent opinion covariance from repeated cross-sectional surveys"
 readme = "README.md"
 requires-python = ">=3.13"
 dependencies = [
+    "alipatti[plot]",
+    "cyclopts>=5.7.6",
     "dataframely>=3.1.4",
     "httpx>=0.29.0",
     "jax>=0.12.1",
@@ -12,11 +14,12 @@ dependencies = [
     "numpy>=2.5.3",
     "polars>=1.44.2",
     "polars-readstat>=0.27.1",
+    "pyarrow>=26.0.1",
     "scipy>=1.18.1",
 ]
 
 [project.scripts]
-polarization = "polarization.__main__:main"
+polarization = "polarization.__main__:app"
 
 [dependency-groups]
 dev = [
@@ -35,3 +38,6 @@ markers = [
     "assumptions: survey assumption diagnostics and their simulation calibration",
 ]
 addopts = "-m 'not slow and not assumptions'"
+
+[tool.uv.sources]
+alipatti = { git = "https://github.com/alipatti/dotfiles", subdirectory = "libraries/python" }

@@ -1,31 +1,96 @@
+import json
+from collections.abc import Callable
+from dataclasses import replace
 from pathlib import Path
+from typing import Literal
 
+import alipatti as ap
 import numpy as np
+import polars as pl
+from cyclopts import App
 
+from polarization.data.anes import load_anes
 from polarization.data.gss import load_gss
-from polarization.estimators.two_stage import fit_two_stage
+from polarization.data.survey import Survey
+from polarization.figures import growth_intervals, paths
 from polarization.reporting import (
+    changes,
     estimand_quantiles,
+    growth_summary,
+    growth_table,
     hyperparameter_summary,
     kernel_diagnostics,
     scale_table,
+    shift_numbers,
+    yearly_summary,
 )
+from polarization.robustness import invariance_specs, run
+from polarization.specification import BASELINE, Spec, fit
+
+type Source = Literal["gss", "anes"]
+
+OUTPUT = Path("output")
+SOURCES: dict[Source, tuple[Callable[[], Survey], Spec]] = {
+    "gss": (load_gss, BASELINE),
+    "anes": (load_anes, replace(BASELINE, start=2004, end=None)),
+}
+
+app = App(help="Fit the latent covariance model and its robustness checks.")
 
 
-def main() -> None:
-    """Fit the Balanced 1988–2018 GSS and Write Posterior Summaries."""
+@app.command(name="fit")
+def fit_headline(source: Source = "gss") -> None:
+    """Fit the Headline Spec and Write Posterior Summaries."""
+    load, baseline = SOURCES[source]
     rng = np.random.default_rng(1988)
-    fit = fit_two_stage(load_gss().balanced(1988, 2018), rng)
-    stage = fit.first_stage
-    output = Path("output")
-    output.mkdir(exist_ok=True)
-    estimand_quantiles(fit, rng).write_csv(output / "estimands.csv")
-    scale_table(stage.thresholds).write_csv(output / "scales.csv")
-    kernel_diagnostics(fit).write_csv(output / "kernels.csv")
-    hyperparameter_summary(fit.posterior.hyperparameters).write_csv(
-        output / "hyperparameters.csv"
+    result = fit(load(), baseline, rng)
+    stage = result.first_stage
+    directory = OUTPUT / source
+    directory.mkdir(parents=True, exist_ok=True)
+    estimand_quantiles(result, rng).write_csv(directory / "estimands.csv")
+    scale_table(stage.thresholds).write_csv(directory / "scales.csv")
+    kernel_diagnostics(result).write_csv(directory / "kernels.csv")
+    hyperparameter_summary(result.posterior.hyperparameters).write_csv(
+        directory / "hyperparameters.csv"
     )
 
 
+@app.command
+def robustness(source: Source = "gss") -> None:
+    """Refit Without Items That Reject Invariance and Save the Draws."""
+    load, baseline = SOURCES[source]
+    survey = load()
+    draws = run(survey, invariance_specs(survey, baseline))
+    directory = OUTPUT / "draws"
+    directory.mkdir(parents=True, exist_ok=True)
+    draws.write_parquet(directory / f"{source}-invariance.parquet")
+
+
+@app.command
+def figures() -> None:
+    """Draw Figures and Tables From Every Saved Robustness Check."""
+    numbers = {}
+
+    for path in sorted((OUTPUT / "draws").glob("*.parquet")):
+        draws = pl.read_parquet(path)
+        growth = growth_summary(draws)
+        baseline = draws["spec"].unique().sort().first()
+        figures = {
+            "headline": paths(yearly_summary(draws.filter(spec=baseline))),
+            "paths": paths(yearly_summary(changes(draws))),
+            "growth": growth_intervals(growth),
+        }
+
+        for name, figure in figures.items():
+            ap.plot.save_figure(figure, f"{path.stem}-{name}", OUTPUT / "figures")
+
+        tables = OUTPUT / "tables"
+        tables.mkdir(parents=True, exist_ok=True)
+        growth_table(growth).write_csv(tables / f"{path.stem}-growth.csv")
+        numbers[path.stem] = shift_numbers(growth)
+
+    (OUTPUT / "numbers.json").write_text(json.dumps(numbers, indent=2))
+
+
 if __name__ == "__main__":
-    main()
+    app()
