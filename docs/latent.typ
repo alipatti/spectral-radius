@@ -41,7 +41,6 @@ Even so, $R_t$ summarizes each pair's association by its best Gaussian fit, and 
 ] <asm:invariance>
 
 Invariance puts latent opinion in the same units every year.
-#footnote[This needs a test.]
 Together with normal margins, it is also what identifies scale: Each year's margin must be a location-scale shift of the base year's on the probit scale.
 
 I normalize the base year to $mu_1 = 0$ and $"diag"(Sigma_1) = 1$.

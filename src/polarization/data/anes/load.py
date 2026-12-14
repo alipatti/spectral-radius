@@ -73,6 +73,7 @@ def _historical_design(
     joined = people.join(design, on=on, how="left", validate="1:1")
 
     # sda suppresses the 2008 strata but releases a scrambled identifier for each psu.
+    # todo: add the 2008 strata from the anes errata spreadsheet (behind cloudflare).
     if joined["psu"].null_count() or (year != 2008 and joined["stratum"].null_count()):
         raise ValueError(f"Incomplete ANES Design Match for {year}")
 
