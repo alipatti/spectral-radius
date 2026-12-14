@@ -1,9 +1,11 @@
 from collections.abc import Collection
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Self
 
 import dataframely as dy
 import polars as pl
+
+from polarization.data.groups import CUTS, labels
 
 
 class Respondents(dy.Schema):
@@ -31,6 +33,15 @@ class Responses(dy.Schema):
     response = dy.Int64(min=1)
 
 
+class Groups(dy.Schema):
+    """Assign Every Respondent One Group per Cut, Null When the Answer Is Missing."""
+
+    year = dy.Int64(primary_key=True)
+    respondent_id = dy.Int64(primary_key=True)
+    grouping = dy.Enum(list(CUTS), primary_key=True)
+    group = dy.String(nullable=True)
+
+
 @dataclass(frozen=True)
 class Survey:
     """Validate One Source on Construction."""
@@ -38,12 +49,14 @@ class Survey:
     respondents: pl.DataFrame
     items: pl.DataFrame
     responses: pl.DataFrame
+    groups: pl.DataFrame = field(default_factory=Groups.create_empty)
 
     def __post_init__(self) -> None:
         """Check Table Schemas and Cross-Table Constraints."""
         Respondents.validate(self.respondents)
         Items.validate(self.items)
         Responses.validate(self.responses)
+        Groups.validate(self.groups)
 
         counts = self.items.group_by("item").agg(pl.col("n_categories").n_unique())
 
@@ -78,6 +91,31 @@ class Survey:
         if invalid:
             raise ValueError("Response Exceeds Category Count")
 
+        self._validate_groups()
+
+    def _validate_groups(self) -> None:
+        """Check Group Labels and That Each Cut Covers Its Years' Respondents."""
+        people = ["year", "respondent_id"]
+        assigned = self.groups.filter(pl.col("group").is_not_null())
+
+        if assigned.join(labels(), on=["grouping", "group"], how="anti").height:
+            raise ValueError("Unknown Group Label")
+
+        if self.groups.join(
+            self.respondents.select(people), on=people, how="anti", validate="m:m"
+        ).height:
+            raise ValueError("Group Has No Matching Respondent")
+
+        covered = self.groups.group_by("year", "grouping").len()
+        sizes = self.respondents.group_by("year").len("respondents")
+
+        if (
+            covered.join(sizes, on="year", validate="m:1")
+            .filter(pl.col("len") != pl.col("respondents"))
+            .height
+        ):
+            raise ValueError("Cut Misses Respondents in a Year")
+
     def balanced(self, start_year: int, end_year: int | None = None) -> Self:
         """Keep Items Fielded in Every Survey Year in the Inclusive Window."""
         window = pl.col("year") >= start_year
@@ -95,14 +133,22 @@ class Survey:
             how="semi",
             validate="m:m",
         )
-        return type(self)(respondents, items, responses)
+        return type(self)(respondents, items, responses, self.groups.filter(window))
 
     def without(self, items: Collection[str]) -> Self:
         """Drop Items From Every Year."""
         kept = ~pl.col("item").is_in(list(items))
         return type(self)(
-            self.respondents, self.items.filter(kept), self.responses.filter(kept)
+            self.respondents,
+            self.items.filter(kept),
+            self.responses.filter(kept),
+            self.groups,
         )
+
+    @property
+    def groupings(self) -> list[str]:
+        """List the Cuts This Source Provides."""
+        return self.groups["grouping"].unique().sort().cast(pl.String).to_list()
 
     def normalized_respondents(self) -> pl.DataFrame:
         """Normalize Respondent Weights to Mean One Within Year."""

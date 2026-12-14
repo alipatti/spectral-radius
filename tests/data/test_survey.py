@@ -7,7 +7,7 @@ from dataframely.exc import ValidationError
 from polarization.data.survey import Survey
 
 
-@pytest.mark.parametrize("table", ["respondents", "items", "responses"])
+@pytest.mark.parametrize("table", ["respondents", "items", "responses", "groups"])
 def test_reject_duplicate_key(survey: Survey, table: str) -> None:
     """Reject Duplicates in Each Composite Key."""
     frame = getattr(survey, table)
@@ -91,3 +91,29 @@ def test_without(survey: Survey) -> None:
     assert "a" not in result.items["item"] and "a" not in result.responses["item"]
     assert result.respondents.equals(survey.respondents)
     assert result.responses.height == (survey.responses["item"] != "a").sum()
+
+
+@pytest.mark.parametrize(
+    ("change", "message"),
+    [
+        (pl.col("group").replace("Democrat", "Whig"), "Unknown Group Label"),
+        (pl.col("respondent_id") + 10, "No Matching Respondent"),
+    ],
+)
+def test_validate_group_links(survey: Survey, change: pl.Expr, message: str) -> None:
+    """Check Group Labels and Respondents Against the Shared Cuts."""
+    with pytest.raises(ValueError, match=message):
+        replace(survey, groups=survey.groups.with_columns(change))
+
+
+def test_cut_covers_respondents(survey: Survey) -> None:
+    """Require Each Cut to Assign Every Respondent in Its Years."""
+    with pytest.raises(ValueError, match="Misses Respondents"):
+        replace(survey, groups=survey.groups.slice(1))
+
+
+def test_balanced_keeps_window_groups(survey: Survey) -> None:
+    """Filter Groups to the Window and Keep Them When Dropping Items."""
+    panel = survey.balanced(1991)
+    assert sorted(panel.groups["year"].unique()) == [1992, 1994]
+    assert panel.without(["a"]).groups.equals(panel.groups)

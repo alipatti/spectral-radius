@@ -97,7 +97,9 @@ EXTRAS = (
     "homosex1",
     "cappun2",
 )
-REQUIRED_COLUMNS = (*DESIGN, *QUESTIONNAIRE, *EXTRAS)
+# raw variables behind the respondent cuts in load.CUT_CODES
+CUT_COLUMNS = ("partyid",)
+REQUIRED_COLUMNS = (*DESIGN, *QUESTIONNAIRE, *EXTRAS, *CUT_COLUMNS)
 
 
 def cached_columns(cache_dir: Path) -> Path:

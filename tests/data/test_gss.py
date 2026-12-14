@@ -11,7 +11,7 @@ import polars_readstat as prs
 import pytest
 
 from polarization.data.gss import load_gss, recode_gss
-from polarization.data.gss.download import EXTRAS, REQUIRED_COLUMNS
+from polarization.data.gss.download import CUT_COLUMNS, EXTRAS, REQUIRED_COLUMNS
 from polarization.data.gss.items import QUESTIONNAIRE, item_metadata
 from polarization.data.survey import Survey
 
@@ -29,6 +29,7 @@ def raw() -> pl.DataFrame:
             "courts": [3, 2, 1],
             "sexeduc": [3, None, 1],
             "homosex": [5, 4, None],
+            "partyid": [1, 7, None],
         }
     )
 
@@ -83,6 +84,16 @@ def test_weight_fallback(recoded: Survey) -> None:
     assert recoded.respondents["weight"].to_list() == [1.0, 2.0, 4.0]
 
 
+def test_party_groups(recoded: Survey) -> None:
+    """Count Leaners as Partisans and Keep Missing Answers as Null Groups."""
+    assert recoded.groupings == ["party"]
+    assert recoded.groups.sort("year", "respondent_id")["group"].to_list() == [
+        "Democrat",
+        "Other",
+        None,
+    ]
+
+
 def test_instrument_versions(raw: pl.DataFrame, metadata: pl.DataFrame) -> None:
     """Distinguish Two Forms on One Ballot and Keep Known Components."""
     survey = recode_gss(
@@ -107,7 +118,7 @@ def release(raw: pl.DataFrame, tmp_path_factory: pytest.TempPathFactory) -> byte
         form=pl.lit(2),
         **{
             name: pl.lit(None, pl.Int32)
-            for name in (*QUESTIONNAIRE, *EXTRAS)
+            for name in (*QUESTIONNAIRE, *EXTRAS, *CUT_COLUMNS)
             if name not in raw.columns
         },
     )

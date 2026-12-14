@@ -1,6 +1,7 @@
 import polars as pl
 import pytest
 
+from polarization.data.groups import GROUPING
 from polarization.data.survey import Survey
 
 
@@ -33,4 +34,10 @@ def survey() -> Survey:
             "response": [3, 1, 1, 2, 1],
         }
     )
-    return Survey(people, items, answers)
+    groups = people.select(
+        "year",
+        "respondent_id",
+        grouping=pl.lit("party", GROUPING),
+        group=pl.Series(["Democrat", None, "Republican", "Other", "Independent"]),
+    )
+    return Survey(people, items, answers, groups)
