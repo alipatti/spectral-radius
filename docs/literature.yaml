@@ -1,0 +1,230 @@
+abramowitz-saunders-2008-polarization-myth:
+  type: article
+  title: Is Polarization a Myth?
+  author: ["Abramowitz, Alan I.", "Saunders, Kyle L."]
+  date: 2008
+  page-range: 542-555
+  parent:
+    type: periodical
+    title: The Journal of Politics
+    volume: 70
+    issue: 2
+
+ansolabehere-rodden-snyder-2008-strength-of-issues:
+  type: article
+  title: "The Strength of Issues: Using Multiple Measures to Gauge Preference Stability, Ideological Constraint, and Issue Voting"
+  author: ["Ansolabehere, Stephen", "Rodden, Jonathan", "Snyder, James M."]
+  date: 2008
+  page-range: 215-232
+  parent:
+    type: periodical
+    title: American Political Science Review
+    volume: 102
+    issue: 2
+
+baldassarri-gelman-2008-partisans-without-constraint:
+  type: article
+  title: "Partisans without Constraint: Political Polarization and Trends in American Public Opinion"
+  author: ["Baldassarri, Delia", "Gelman, Andrew"]
+  date: 2008
+  page-range: 408-446
+  parent:
+    type: periodical
+    title: American Journal of Sociology
+    volume: 114
+    issue: 2
+
+bertrand-kamenica-2023-coming-apart:
+  type: article
+  title: "Coming Apart? Cultural Distances in the United States over Time"
+  author: ["Bertrand, Marianne", "Kamenica, Emir"]
+  date: 2023
+  page-range: 100-141
+  serial-number:
+    doi: 10.1257/app.20210663
+  parent:
+    type: periodical
+    title: "American Economic Journal: Applied Economics"
+    volume: 15
+    issue: 4
+
+bonomi-gennaioli-tabellini-2021-identity-beliefs:
+  type: article
+  title: Identity, Beliefs, and Political Conflict
+  author: ["Bonomi, Giampaolo", "Gennaioli, Nicola", "Tabellini, Guido"]
+  date: 2021
+  parent:
+    type: periodical
+    title: The Quarterly Journal of Economics
+    volume: 136
+    issue: 4
+
+boxell-gentzkow-shapiro-2024-cross-country:
+  type: article
+  title: Cross-Country Trends in Affective Polarization
+  author: ["Boxell, Levi", "Gentzkow, Matthew", "Shapiro, Jesse M."]
+  date: 2024
+  parent:
+    type: periodical
+    title: The Review of Economics and Statistics
+    volume: 106
+    issue: 2
+
+dellaposta-2020-pluralistic-collapse:
+  type: article
+  title: "Pluralistic Collapse: The “Oil Spill” Model of Mass Opinion Polarization"
+  author: ["DellaPosta, Daniel"]
+  date: 2020
+  page-range: 507-536
+  serial-number:
+    doi: 10.1177/0003122420922989
+  parent:
+    type: periodical
+    title: American Sociological Review
+    volume: 85
+    issue: 3
+
+desmet-ortuno-wacziarg-2025-latent-polarization:
+  type: report
+  title: Latent Polarization
+  author: ["Desmet, Klaus", "Ortuño-Ortín, Ignacio", "Wacziarg, Romain"]
+  date: 2025-09
+  note: Working paper
+
+desmet-wacziarg-2021-cultural-divide:
+  type: article
+  title: The Cultural Divide
+  author: ["Desmet, Klaus", "Wacziarg, Romain"]
+  date: 2021
+  page-range: 2058-2088
+  parent:
+    type: periodical
+    title: The Economic Journal
+    volume: 131
+    issue: 637
+
+dimaggio-evans-bryson-1996-polarized:
+  type: article
+  title: Have Americans' Social Attitudes Become More Polarized?
+  author: ["DiMaggio, Paul", "Evans, John", "Bryson, Bethany"]
+  date: 1996
+  page-range: 690-755
+  parent:
+    type: periodical
+    title: American Journal of Sociology
+    volume: 102
+    issue: 3
+
+draca-schwarz-2024-ground-up:
+  type: article
+  title: "How Polarised Are Citizens? Measuring Ideology from the Ground Up"
+  author: ["Draca, Mirko", "Schwarz, Carlo"]
+  date: 2024
+  parent:
+    type: periodical
+    title: The Economic Journal
+    volume: 134
+    issue: 661
+
+evans-2003-update:
+  type: article
+  title: Have Americans' Attitudes Become More Polarized? An Update
+  author: ["Evans, John H."]
+  date: 2003
+  page-range: 71-90
+  serial-number:
+    doi: 10.1111/1540-6237.8401005
+  parent:
+    type: periodical
+    title: Social Science Quarterly
+    volume: 84
+    issue: 1
+
+fiorina-abrams-pope-2005-culture-war:
+  type: book
+  title: "Culture War? The Myth of a Polarized America"
+  author: ["Fiorina, Morris P.", "Abrams, Samuel J.", "Pope, Jeremy C."]
+  date: 2005
+  publisher: Pearson Longman
+
+gentzkow-shapiro-taddy-2019-congressional-speech:
+  type: article
+  title: "Measuring Group Differences in High-Dimensional Choices: Method and Application to Congressional Speech"
+  author: ["Gentzkow, Matthew", "Shapiro, Jesse M.", "Taddy, Matt"]
+  date: 2019
+  parent:
+    type: periodical
+    title: Econometrica
+    volume: 87
+    issue: 4
+
+hare-2022-constrained-citizens:
+  type: article
+  title: "Constrained Citizens? Ideological Structure and Conflict Extension in the US Electorate, 1980–2016"
+  author: ["Hare, Christopher"]
+  date: 2022
+  page-range: 1602-1621
+  parent:
+    type: periodical
+    title: British Journal of Political Science
+    volume: 52
+    issue: 4
+
+hill-tausanovitch-2015-disconnect:
+  type: article
+  title: "A Disconnect in Representation? Comparison of Trends in Congressional and Public Polarization"
+  author: ["Hill, Seth J.", "Tausanovitch, Chris"]
+  date: 2015
+  serial-number:
+    doi: 10.1086/682398
+  parent:
+    type: periodical
+    title: The Journal of Politics
+    volume: 77
+    issue: 4
+
+iyengar-etal-2019-affective-polarization:
+  type: article
+  title: The Origins and Consequences of Affective Polarization in the United States
+  author:
+    - "Iyengar, Shanto"
+    - "Lelkes, Yphtach"
+    - "Levendusky, Matthew"
+    - "Malhotra, Neil"
+    - "Westwood, Sean J."
+  date: 2019
+  page-range: 129-146
+  parent:
+    type: periodical
+    title: Annual Review of Political Science
+    volume: 22
+
+kozlowski-murphy-2021-issue-alignment:
+  type: article
+  title: "Issue Alignment and Partisanship in the American Public: Revisiting the “Partisans without Constraint” Thesis"
+  author: ["Kozlowski, Austin C.", "Murphy, James P."]
+  date: 2021
+  parent:
+    type: periodical
+    title: Social Science Research
+
+mccarty-poole-rosenthal-2006-polarized-america:
+  type: book
+  title: "Polarized America: The Dance of Ideology and Unequal Riches"
+  author: ["McCarty, Nolan", "Poole, Keith T.", "Rosenthal, Howard"]
+  date: 2006
+  publisher: MIT Press
+
+mouw-sobel-2001-abortion:
+  type: article
+  title: "Culture Wars and Opinion Polarization: The Case of Abortion"
+  author: ["Mouw, Ted", "Sobel, Michael E."]
+  date: 2001
+  page-range: 913-943
+  serial-number:
+    doi: 10.1086/320294
+  parent:
+    type: periodical
+    title: American Journal of Sociology
+    volume: 106
+    issue: 4
