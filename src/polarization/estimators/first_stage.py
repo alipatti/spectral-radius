@@ -7,6 +7,7 @@ from polarization.data.margins import pairwise_margins
 from polarization.data.survey import Survey
 from polarization.estimators.correlations import correlation_array, fit_correlations
 from polarization.estimators.sampling import (
+    annual_clusters,
     cluster_membership,
     correlation_influences,
     sampling_covariance,
@@ -35,7 +36,7 @@ class FirstStage:
         a, b = np.triu_indices(len(self.items), 1)
         influence = self.cluster_influences[t]
         rho = self.correlations[t, a, b]
-        variance = self.pairs["variance"].slice(t * len(a), len(a)).to_numpy()
+        variance = rho**2 - self.kernels[t, a, b]
         delta = rng.standard_normal((size, len(influence))) @ influence
         pairs = (rho + delta) ** 2 - 2 * variance
         draws = np.broadcast_to(self.kernels[t], (size, *self.kernels[t].shape)).copy()
@@ -74,11 +75,13 @@ def fit_first_stage(survey: Survey) -> FirstStage:
     )
     names = tuple(items)
     correlations = correlation_array(pairs, names, years.to_list())
-    people = cluster_membership(survey)
+    people = annual_clusters(cluster_membership(survey))
     influences = correlation_influences(survey, people, pairs, names, years.to_list())
     variance = np.stack([np.einsum("cp,cp->p", z, z) for z in influences])
-    pairs = pairs.drop("influence", "width").with_columns(
-        variance=pl.Series(variance.ravel())
+    pairs = (
+        pairs.sort(keys)
+        .drop("influence", "width")
+        .with_columns(variance=pl.Series(variance.ravel()))
     )
     kernels = correlations**2
     a, b = np.triu_indices(len(names), 1)

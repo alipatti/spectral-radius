@@ -23,7 +23,12 @@ from polarization.estimators.correlations import (
     fit_correlations,
 )
 from polarization.estimators.first_stage import fit_first_stage
-from polarization.estimators.sampling import sampling_covariance, stratified_totals
+from polarization.estimators.sampling import (
+    cluster_membership,
+    correlation_influences,
+    sampling_covariance,
+    stratified_totals,
+)
 from polarization.estimators.thresholds import (
     ThresholdFit,
     _fit_item,
@@ -183,6 +188,15 @@ def test_invariance_deviance(recovery: tuple[Survey, Truth, ThresholdFit]) -> No
     )
 
 
+def _duplicate_within_psu(sample: Survey) -> Survey:
+    offset = sample.respondents["respondent_id"].to_numpy().max() + 1
+
+    def twins(frame: pl.DataFrame) -> pl.DataFrame:
+        return pl.concat([frame, frame.with_columns(pl.col("respondent_id") + offset)])
+
+    return Survey(twins(sample.respondents), sample.items, twins(sample.responses))
+
+
 @pytest.fixture(scope="module")
 def monte_carlo() -> tuple[np.ndarray, np.ndarray]:
     """Draw Independent Clustered Samples at Fixed Parameters."""
@@ -199,20 +213,9 @@ def monte_carlo() -> tuple[np.ndarray, np.ndarray]:
     rng = np.random.default_rng(33)
     errors, variances = [], []
 
-    def twins(frame: pl.DataFrame) -> pl.DataFrame:
-        # identical respondents within each psu induce within-cluster dependence
-        return pl.concat(
-            [
-                frame,
-                frame.with_columns(pl.col("respondent_id") + n),
-            ]
-        )
-
     for _ in range(300):
         sample = simulate_responses(truth, config, rng)
-        survey = Survey(
-            twins(sample.respondents), sample.items, twins(sample.responses)
-        )
+        survey = _duplicate_within_psu(sample)
         fit = fit_thresholds(survey)
         sampling = sampling_covariance(survey, fit)
         scales = sampling.index.join(
@@ -357,7 +360,7 @@ def test_correlation_variance_calibration() -> None:
     config = SimulationConfig(
         (1, 2, 4),
         {"a": 2, "b": 3, "c": 4},
-        1200,
+        (800, 1200, 1800),
         missing_rate=0.15,
         clustered=True,
         seed=33,
@@ -365,23 +368,30 @@ def test_correlation_variance_calibration() -> None:
     truth = draw_parameters(config)
     rng = np.random.default_rng(133)
     a, b = np.triu_indices(3, 1)
-    rho, variance, kernels = [], [], []
+    rho, variance, covariance, kernels = [], [], [], []
 
     for _ in range(160):
-        stage = fit_first_stage(simulate_responses(truth, config, rng))
+        sample = simulate_responses(truth, config, rng)
+        stage = fit_first_stage(_duplicate_within_psu(sample))
         rho.append(stage.correlations[:, a, b])
-        variance.append(stage.pairs["variance"].to_numpy())
+        variance.append(
+            stage.pairs["variance"].to_numpy().reshape(len(config.years), -1)
+        )
+        covariance.append([z[:, 0] @ z[:, 1] for z in stage.cluster_influences])
         kernels.append(stage.kernels[:, a, b])
 
-    empirical = np.var(rho, axis=0, ddof=1).mean()
-    average = np.mean(variance)
+    centered = rho - np.mean(rho, axis=0)
+    correction = len(rho) / (len(rho) - 1)
+    variance_errors = variance - correction * centered**2
+    covariance_errors = covariance - correction * centered[:, :, 0] * centered[:, :, 1]
+
+    for errors in (variance_errors, covariance_errors):
+        mc_se = errors.std(axis=0, ddof=1) / np.sqrt(len(rho))
+        assert np.all(abs(errors.mean(axis=0)) < 3.5 * mc_se)
+
     target = truth.R[:, a, b] ** 2
     raw_bias = (np.square(rho) - target).mean()
     corrected_bias = (kernels - target).mean()
-    print(
-        f"mean v={average:.7f} empirical variance={empirical:.7f} raw bias={raw_bias:.7f} corrected bias={corrected_bias:.7f}"
-    )
-    assert abs(average / empirical - 1) < 0.15
     assert abs(corrected_bias) < abs(raw_bias)
 
 
@@ -398,3 +408,40 @@ def test_binary_cell_influences() -> None:
     ) ** 2
     cut = np.zeros((1, 1))
     assert np.allclose(_cell_influences(counts, cut, cut, rho)[0], score / information)
+
+
+def test_quadrature_switch_influences() -> None:
+    """Recover Binary Cell Influences at the Quadrature Switch."""
+    counts = np.array([[[689.3212, 0.5201], [121.8278, 246.3099]]])
+    a, b = np.array([[0.1]]), np.array([[0.5]])
+    rho = _fit_batch(counts, a, b)
+    # conditional-normal integration and the analytic binary score at 0.97999866
+    expected = [[9.83900935e-6, -8.16001001e-3], [-3.48358905e-5, 1.72302415e-5]]
+    assert rho[0] == pytest.approx(0.97999866, abs=1e-7)
+    np.testing.assert_allclose(
+        _cell_influences(counts, a, b, rho)[0], expected, rtol=1e-5
+    )
+
+
+def test_underflow_cell_influence() -> None:
+    """Recover a Score Contribution When the Occupied Cell Mass Underflows."""
+    counts = np.array([[[0.0, 0.0], [1.0, 0.0]]])
+    cut = np.array([[2.0]])
+    influence = _cell_influences(counts, cut, -cut, np.array([0.995]))
+    # conditional-normal integration scaled by the finite corner density
+    assert influence[0, 1, 0] == pytest.approx(-0.00250077810528, rel=1e-7)
+
+
+def test_pair_influence_alignment() -> None:
+    """Preserve Pair Identity With Permuted Items and an Omitted Pair."""
+    survey, _ = simulate(
+        SimulationConfig((1, 2), {"a": 2, "b": 3, "c": 4}, 200, clustered=True)
+    )
+    pairs = fit_correlations(
+        pairwise_margins(survey), fit_thresholds(survey), influences=True
+    )
+    people = cluster_membership(survey)
+    full = correlation_influences(survey, people, pairs, ("a", "b", "c"), [1])
+    subset = pairs.filter(pl.col("item_b") == "c").reverse()
+    reordered = correlation_influences(survey, people, subset, ("c", "a", "b"), [1])
+    np.testing.assert_allclose(reordered[0][:, :2], full[0][:, [1, 2]])

@@ -14,6 +14,8 @@ from scipy.stats import multivariate_t
 
 def nearest_correlation(matrix: np.ndarray) -> np.ndarray:
     """Project a Symmetric Matrix Onto Correlation Matrices in Frobenius Norm."""
+    matrix = np.asarray(matrix, dtype=np.float64)
+
     if np.all(matrix.diagonal() == 1) and np.linalg.eigvalsh(matrix)[0] >= 0:
         return matrix.copy()
 
@@ -21,7 +23,7 @@ def nearest_correlation(matrix: np.ndarray) -> np.ndarray:
     correction = np.zeros_like(matrix)
     tolerance = 1e-13 * max(1, np.linalg.norm(matrix))
 
-    while True:
+    for _ in range(1000):
         residual = current - correction
         values, vectors = np.linalg.eigh(residual)
         positive = (vectors * values.clip(min=0)) @ vectors.T
@@ -29,10 +31,16 @@ def nearest_correlation(matrix: np.ndarray) -> np.ndarray:
         current = positive.copy()
         np.fill_diagonal(current, 1)
 
-        if np.linalg.norm(current - positive) <= tolerance:
+        error = np.linalg.norm(current - positive)
+
+        if error <= tolerance:
             # congruence restores the diagonal while preserving semidefiniteness
             sd = np.sqrt(positive.diagonal())
             return positive / np.outer(sd, sd)
+
+    raise RuntimeError(
+        f"Correlation Projection Failed to Converge (Residual {error:.6g})"
+    )
 
 
 class WalkPrior:

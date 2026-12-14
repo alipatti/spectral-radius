@@ -2,7 +2,7 @@ from dataclasses import dataclass
 
 import numpy as np
 import polars as pl
-from scipy.sparse import block_diag, coo_array
+from scipy.sparse import block_diag, coo_array, csr_array
 
 from polarization.data.survey import Survey
 from polarization.estimators.thresholds import ThresholdFit, _probabilities
@@ -78,49 +78,77 @@ def stratified_totals(totals: np.ndarray, strata: np.ndarray) -> np.ndarray:
     return adjusted
 
 
-def _cluster_strata(people: pl.DataFrame) -> np.ndarray:
-    return people.unique("cluster").sort("cluster")["stratum"].to_numpy()
+@dataclass(frozen=True)
+class AnnualClusters:
+    """Align Respondent IDs, Weighted Cluster Membership, and Cluster Strata."""
+
+    respondent_ids: np.ndarray
+    weights: csr_array
+    strata: np.ndarray
+
+
+def annual_clusters(people: pl.DataFrame) -> dict[int, AnnualClusters]:
+    """Prepare Each Year's Sampling Design in Respondent Order."""
+    clusters = {}
+
+    for (year,), group in (
+        people.sort("respondent_id").partition_by("year", as_dict=True).items()
+    ):
+        strata = group.unique("cluster").sort("cluster")["stratum"].to_numpy()
+        weights = coo_array(
+            (
+                group["weight"].to_numpy(),
+                (group["cluster"].to_numpy(), np.arange(len(group))),
+            ),
+            shape=(len(strata), len(group)),
+        ).tocsr()
+        clusters[year] = AnnualClusters(
+            group["respondent_id"].to_numpy(), weights, strata
+        )
+
+    return clusters
 
 
 def correlation_influences(
     survey: Survey,
-    people: pl.DataFrame,
+    people: pl.DataFrame | dict[int, AnnualClusters],
     pairs: pl.DataFrame,
     items: tuple[str, ...],
     years: list[int],
 ) -> tuple[np.ndarray, ...]:
     """Aggregate Pair Influences in Upper-Triangle Order Within Each Year."""
     responses = survey.responses.partition_by("year", as_dict=True)
-    populations = people.partition_by("year", as_dict=True)
+    clusters = annual_clusters(people) if isinstance(people, pl.DataFrame) else people
     yearly_pairs = pairs.partition_by("year", as_dict=True)
     first, second = np.triu_indices(len(items), 1)
+    item_index = {name: index for index, name in enumerate(items)}
+    pair_index = np.empty((len(items), len(items)), dtype=np.intp)
+    pair_index[first, second] = pair_index[second, first] = np.arange(len(first))
     results = []
 
     for year in years:
-        population = populations[(year,)].sort("respondent_id")
-        strata = _cluster_strata(population)
-        indicator = coo_array(
-            (
-                population["weight"].to_numpy(),
-                (population["cluster"].to_numpy(), np.arange(len(population))),
-            ),
-            shape=(len(strata), len(population)),
-        ).tocsr()
-        totals = np.empty((len(strata), len(first)))
+        cluster = clusters[year]
+        totals = np.zeros((len(cluster.strata), len(first)))
 
         if len(first):
             answers = responses[(year,)]
-            rows = np.searchsorted(
-                population["respondent_id"], answers["respondent_id"]
+            rows = np.searchsorted(cluster.respondent_ids, answers["respondent_id"])
+            columns = (
+                answers["item"]
+                .replace_strict(item_index, return_dtype=pl.Int64)
+                .to_numpy()
             )
-            columns = np.searchsorted(items, answers["item"])
-            response = np.full((len(items), len(population)), -1, dtype=np.int32)
+            response = np.full(
+                (len(items), len(cluster.respondent_ids)), -1, dtype=np.int32
+            )
             response[columns, rows] = answers["response"].to_numpy() - 1
-            start = 0
 
-            for batch in yearly_pairs[(year,)].sort("item_a", "item_b").iter_slices(64):
-                end = start + len(batch)
-                a, b = response[first[start:end]], response[second[start:end]]
+            for batch in yearly_pairs[(year,)].iter_slices(64):
+                left, right = (
+                    [item_index[name] for name in batch[key]]
+                    for key in ("item_a", "item_b")
+                )
+                a, b = response[left], response[right]
                 width = batch["width"].to_numpy()[:, None]
                 lengths = batch["influence"].list.len().to_numpy().astype(np.intp)
                 offsets = 1 + np.r_[0, np.cumsum(lengths[:-1])]
@@ -130,16 +158,15 @@ def correlation_influences(
                 lookup = np.r_[
                     0.0, batch["influence"].explode(empty_as_null=False).to_numpy()
                 ]
-                totals[:, start:end] = indicator @ lookup[cells].T
-                start = end
+                totals[:, pair_index[left, right]] = cluster.weights @ lookup[cells].T
 
-        results.append(stratified_totals(totals, strata))
+        results.append(stratified_totals(totals, cluster.strata))
 
     return tuple(results)
 
 
 def _cluster_products(
-    survey: Survey, fits: pl.DataFrame, people: pl.DataFrame
+    survey: Survey, fits: pl.DataFrame, clusters: dict[int, AnnualClusters]
 ) -> tuple[dict[int, np.ndarray], _Counts]:
     cells = fits.select(
         "year",
@@ -150,8 +177,7 @@ def _cluster_products(
     responses = (
         survey.responses.lazy()
         .join(cells.lazy(), on=["year", "item", "response"], validate="m:1")
-        .join(people.lazy(), on=["year", "respondent_id"], validate="m:1")
-        .select("year", "cluster", "column", "weight")
+        .select("year", "respondent_id", "column")
         .collect()
     )
     # each column is an item-category indicator and each row is a sampling cluster
@@ -159,17 +185,16 @@ def _cluster_products(
     grams = {}
     counts = {}
 
-    populations = people.partition_by("year", as_dict=True)
-
     for (year,), group in cells.partition_by("year", as_dict=True).items():
         obs = observations.get((year,), responses.clear())
-        rows = obs["cluster"].to_numpy()
-        strata = _cluster_strata(populations[(year,)])
-        design = coo_array(
-            (obs["weight"].to_numpy(), (rows, obs["column"].to_numpy())),
-            shape=(len(strata), len(group)),
-        ).toarray()
-        adjusted = stratified_totals(design, strata)
+        cluster = clusters[year]
+        rows = np.searchsorted(cluster.respondent_ids, obs["respondent_id"])
+        indicators = coo_array(
+            (np.ones(len(obs)), (rows, obs["column"].to_numpy())),
+            shape=(len(cluster.respondent_ids), len(group)),
+        ).tocsr()
+        design = (cluster.weights @ indicators).toarray()
+        adjusted = stratified_totals(design, cluster.strata)
         grams[year] = adjusted.T @ adjusted
         counts.update(
             zip(
@@ -233,7 +258,9 @@ def _item_influences(
 
 
 def sampling_covariance(
-    survey: Survey, thresholds: ThresholdFit, people: pl.DataFrame | None = None
+    survey: Survey,
+    thresholds: ThresholdFit,
+    people: pl.DataFrame | dict[int, AnnualClusters] | None = None,
 ) -> SamplingCovariance:
     """Project Clustered Weighted Scores Through Each Item's Observed Hessian."""
     scales = thresholds.scales.sort("year", "item")
@@ -244,9 +271,11 @@ def sampling_covariance(
     result = np.zeros((len(index), len(index)))
     cuts = thresholds.standardized.sort("cut").group_by("year", "item").agg("a")
     fits = scales.join(cuts, on=["year", "item"], validate="1:1").sort("year", "item")
-    grams, counts = _cluster_products(
-        survey, fits, cluster_membership(survey) if people is None else people
-    )
+    if people is None:
+        people = cluster_membership(survey)
+
+    clusters = annual_clusters(people) if isinstance(people, pl.DataFrame) else people
+    grams, counts = _cluster_products(survey, fits, clusters)
     influences = {}
     missing = []
 

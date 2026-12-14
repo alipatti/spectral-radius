@@ -188,17 +188,39 @@ def _fit_batch(counts: np.ndarray, a: np.ndarray, b: np.ndarray) -> np.ndarray:
 def _cell_influences(
     tables: np.ndarray, a: np.ndarray, b: np.ndarray, rho: np.ndarray
 ) -> np.ndarray:
-    # differentiate log masses in batches, including occupied tail cells
     rectangles = _Rectangles(a, b)
     occupied = tables > 0
-    step = 0.0001 * (1 - abs(rho))
+    log_mass = np.where(occupied, rectangles.log_mass(rho, occupied), 0)
+    r = rho[:, None, None]
+    log_density = (
+        -rectangles.minus / (1 - r)
+        - rectangles.plus / (1 + r)
+        - np.log(2 * np.pi)
+        - np.log1p(-(r**2)) / 2
+    )
+    log_slope = (
+        r / (1 - r**2)
+        - rectangles.minus / (1 - r) ** 2
+        + rectangles.plus / (1 + r) ** 2
+    )
+    padding = ((0, 0), (1, 1), (1, 1))
+    density = np.pad(
+        np.where(rectangles.finite, log_density, -np.inf),
+        padding,
+        constant_values=-np.inf,
+    )
+    slope = np.pad(log_slope, padding)
+    score = np.zeros_like(log_mass)
+    second = np.zeros_like(log_mass)
 
-    def logs(r: np.ndarray) -> np.ndarray:
-        return np.where(occupied, rectangles.log_mass(r, occupied), 0)
+    # divide each corner density by the cell mass in log space before differencing
+    for i, j, sign in ((0, 0, 1), (0, 1, -1), (1, 0, -1), (1, 1, 1)):
+        corner = np.s_[:, i : i + tables.shape[1], j : j + tables.shape[2]]
+        ratio = np.exp(np.where(occupied, density[corner] - log_mass, -np.inf))
+        score += sign * ratio
+        second += sign * ratio * slope[corner]
 
-    center, right, left = logs(rho), logs(rho + step), logs(rho - step)
-    score = (right - left) / (2 * step[:, None, None])
-    curvature = ((center - left) + (center - right)) / step[:, None, None] ** 2
+    curvature = score**2 - second
     information = (tables * curvature).sum(axis=(1, 2)) + 2 * (1 + rho**2) / (
         1 - rho**2
     ) ** 2
@@ -237,7 +259,9 @@ def fit_correlations(
     )
     result = np.full(len(grid), np.nan)
 
-    cell_scores: list[list[float] | None] = [None] * len(grid)
+    cell_scores = [
+        grid.head(0).select("pair", influence=pl.lit(None, pl.List(pl.Float64)))
+    ]
 
     for (na, nb), group in batches.partition_by("na", "nb", as_dict=True).items():
         for batch in group.iter_slices(1024):
@@ -258,14 +282,23 @@ def fit_correlations(
                 valid = np.isfinite(rho)
                 scores = _cell_influences(tables[valid], a[valid], b[valid], rho[valid])
 
-                for index, cells_for_pair in zip(indices[valid], scores, strict=True):
-                    cell_scores[index] = cells_for_pair.ravel().tolist()
+                packed = pl.Series(
+                    "influence", scores.reshape(len(scores), (na + 1) * (nb + 1))
+                ).arr.to_list()
+                cell_scores.append(
+                    batch.filter(valid).select("pair").with_columns(packed)
+                )
 
     extra = []
 
     if influences:
-        grid = grid.with_columns(
-            influence=pl.Series(cell_scores, dtype=pl.List(pl.Float64)),
+        grid = grid.join(
+            pl.concat(cell_scores),
+            on="pair",
+            how="left",
+            validate="1:1",
+            maintain_order="left",
+        ).with_columns(
             width=pl.col("b").list.len() + 1,
         )
         extra = ["influence", "width"]

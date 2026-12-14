@@ -66,10 +66,27 @@ def test_project_walk_kernel() -> None:
     assert np.allclose(projected.diagonal(), 1)
     assert np.linalg.eigvalsh(projected)[0] >= -1e-12
     assert np.linalg.norm(projected - matrix) <= np.linalg.norm(rescaled - matrix)
+    assert np.linalg.norm(projected - matrix) == pytest.approx(0.437197, abs=1e-6)
     assert np.allclose(prior.min_eigenvalues, [values[0], 1])
     assert np.allclose(
         prior.projection_distances, [np.linalg.norm(projected - matrix), 0]
     )
+
+
+def test_float32_kernel_projection() -> None:
+    """Converge on a Single-Precision Input."""
+    matrix = np.array(
+        [
+            [1, -0.12224312, 0.71719587],
+            [-0.12224312, 1, 0.9512447],
+            [0.71719587, 0.9512447, 1],
+        ],
+        dtype=np.float32,
+    )
+    projected = nearest_correlation(matrix)
+    assert projected.dtype == np.float64
+    assert np.linalg.eigvalsh(projected)[0] >= -1e-12
+    assert np.allclose(projected.diagonal(), 1)
 
 
 def test_valid_kernel_unchanged() -> None:
