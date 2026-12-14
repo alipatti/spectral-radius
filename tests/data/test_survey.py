@@ -83,3 +83,11 @@ def test_balanced(
         (year, item) for year in years for item in items
     ]
     assert sorted(panel.responses.select("year", "item").rows()) == sorted(answers)
+
+
+def test_without(survey: Survey) -> None:
+    """Drop Items From Both Item and Response Tables but Keep Respondents."""
+    result = survey.without(["a"])
+    assert "a" not in result.items["item"] and "a" not in result.responses["item"]
+    assert result.respondents.equals(survey.respondents)
+    assert result.responses.height == (survey.responses["item"] != "a").sum()

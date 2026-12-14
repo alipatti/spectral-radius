@@ -1,3 +1,4 @@
+from collections.abc import Collection
 from dataclasses import dataclass
 from typing import Self
 
@@ -95,6 +96,13 @@ class Survey:
             validate="m:m",
         )
         return type(self)(respondents, items, responses)
+
+    def without(self, items: Collection[str]) -> Self:
+        """Drop Items From Every Year."""
+        kept = ~pl.col("item").is_in(list(items))
+        return type(self)(
+            self.respondents, self.items.filter(kept), self.responses.filter(kept)
+        )
 
     def normalized_respondents(self) -> pl.DataFrame:
         """Normalize Respondent Weights to Mean One Within Year."""
