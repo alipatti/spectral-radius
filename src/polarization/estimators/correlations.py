@@ -1,10 +1,12 @@
-from collections.abc import Sequence
+from collections.abc import Iterable, Sequence
+from concurrent.futures import ThreadPoolExecutor
 
 import numpy as np
 import polars as pl
 from scipy.optimize.elementwise import find_minimum
 
 from polarization.estimators.measurement import (
+    MIN_CUTS,
     pair_influences,
     pair_posterior,
 )
@@ -12,21 +14,25 @@ from polarization.estimators.thresholds import ThresholdFit
 
 
 def _fit_batch(counts: np.ndarray, a: np.ndarray, b: np.ndarray) -> np.ndarray:
-    grid = np.sin(np.linspace(-np.pi / 2, np.pi / 2, 15))
+    grid = np.arctanh(
+        np.sin(np.linspace(-np.pi / 2, np.pi / 2, 15)).clip(-1 + 1e-16, 1 - 1e-16)
+    )
     values = np.full((len(grid), len(a)), np.inf)
 
     for k, r in enumerate(grid[1:-1], 1):
-        values[k] = -pair_posterior(np.full(len(a), r), a, b, counts)
+        values[k] = -pair_posterior(np.full(len(a), np.tanh(r)), a, b, counts)
 
-    def objective(rho: np.ndarray, pair: np.ndarray) -> np.ndarray:
+    def objective(z: np.ndarray, pair: np.ndarray) -> np.ndarray:
         # reuse all three bracket values, including the zero-density endpoints
-        k = np.searchsorted(grid, rho)
-        trial = rho != grid[k]
-        result = np.minimum(values[k, pair], np.finfo(float).max)
+        k = np.searchsorted(grid, z)
+        trial = z != grid[k]
+        result = np.minimum(values[k, pair], 1e100)
 
         if trial.any():
             idx = pair[trial]
-            result[trial] = -pair_posterior(rho[trial], a[idx], b[idx], counts[idx])
+            result[trial] = -pair_posterior(
+                np.tanh(z[trial]), a[idx], b[idx], counts[idx]
+            )
 
         return result
 
@@ -41,20 +47,23 @@ def _fit_batch(counts: np.ndarray, a: np.ndarray, b: np.ndarray) -> np.ndarray:
             args=(pair,),
             tolerances={"xatol": 2e-8, "fatol": 0, "frtol": 0},
         )
+        if not np.all(modes.success):
+            raise RuntimeError(
+                f"Correlation Fit Failed: {modes.status[~modes.success]}"
+            )
+
         best = np.full(len(a), np.inf)
         np.minimum.at(best, pair, modes.f_x)
         take = modes.f_x == best[pair]
-        result[pair[take]] = modes.x[take]
+        result[pair[take]] = np.tanh(modes.x[take])
 
     return np.where(
         np.isfinite(a).any(axis=1) & np.isfinite(b).any(axis=1), result, np.nan
     )
 
 
-def fit_correlations(
-    margins: pl.DataFrame, thresholds: ThresholdFit, *, influences: bool = False
-) -> pl.DataFrame:
-    """Fit Pair Correlations and Optionally Return Cell Influences in Row-Major Order."""
+def fit_correlations(margins: pl.DataFrame, thresholds: ThresholdFit) -> pl.DataFrame:
+    """Fit Pair Correlations and Return Cell and Cut Influences in Row-Major Order."""
     keys = ["year", "item_a", "item_b"]
     cuts = thresholds.standardized.sort("cut").group_by("year", "item").agg("a")
     grid = (
@@ -73,16 +82,24 @@ def fit_correlations(
     result = np.full(len(grid), np.nan)
 
     cell_scores: list[list[float] | None] = [None] * len(grid)
-    width = thresholds.standardized["cut"].to_numpy().max(initial=0)
-    for batch in batches.iter_slices(8192):
+    sensitivities: list[list[float] | None] = [None] * len(grid)
+
+    def blocks() -> Iterable[tuple[int, int, pl.DataFrame]]:
+        groups = batches.group_by(pl.col("na", "nb").clip(lower_bound=MIN_CUTS))
+        for (left, right), group in groups:
+            cells_per_pair = (left + 1) * (right + 1)
+            for batch in group.iter_slices(max(1, min(4096, 400000 // cells_per_pair))):
+                yield left, right, batch
+
+    def fit_block(block: tuple[int, int, pl.DataFrame]) -> None:
+        left, right, batch = block
         a, b = (
             np.asarray(
-                [row + [np.inf] * (width - len(row)) for row in batch[name].to_list()],
-                dtype=float,
+                [row + [np.inf] * (width - len(row)) for row in batch[name].to_list()]
             )
-            for name in ("a", "b")
+            for name, width in (("a", left), ("b", right))
         )
-        tables = np.zeros((len(batch), width + 1, width + 1))
+        tables = np.zeros((len(batch), left + 1, right + 1))
         lengths = batch["weight"].list.len().to_numpy()
         tables[
             np.repeat(np.arange(len(batch)), lengths),
@@ -94,39 +111,48 @@ def fit_correlations(
 
         valid = np.isfinite(rho)
 
-        if influences and valid.any():
-            scores = pair_influences(rho[valid], a[valid], b[valid], tables[valid])
-            group = batch.filter(valid)
-            for (index, na, nb), row in zip(
-                group.select("pair", "na", "nb").iter_rows(), scores, strict=True
+        if valid.any():
+            cell, da, db = pair_influences(
+                rho[valid], a[valid], b[valid], tables[valid]
+            )
+            for (index, na, nb), score, x, y in zip(
+                batch.filter(valid).select("pair", "na", "nb").iter_rows(),
+                cell,
+                da,
+                db,
+                strict=True,
             ):
-                cell_scores[index] = row[: na + 1, : nb + 1].ravel().tolist()
+                cell_scores[index] = score[: na + 1, : nb + 1].ravel().tolist()
+                sensitivities[index] = x[:na].tolist() + y[:nb].tolist()
 
-    extra = []
+    with ThreadPoolExecutor(max_workers=4) as pool:
+        list(pool.map(fit_block, blocks()))
 
-    if influences:
-        grid = grid.with_columns(
-            pl.Series("influence", cell_scores, dtype=pl.List(pl.Float64)),
-            width=pl.col("b").list.len() + 1,
-        )
-        extra = ["influence", "width"]
-
+    grid = grid.with_columns(
+        pl.Series("influence", cell_scores, dtype=pl.List(pl.Float64)),
+        pl.Series("sensitivity", sensitivities, dtype=pl.List(pl.Float64)),
+        width=pl.col("b").list.len() + 1,
+    )
     return (
         grid.with_columns(rho=pl.Series(result, nan_to_null=True))
         .join(counts.select("pair", "n"), on="pair", how="left", validate="1:1")
-        .select(*keys, "rho", *extra, n=pl.col("n").fill_null(0))
+        .select(
+            *keys,
+            "rho",
+            "influence",
+            "sensitivity",
+            "width",
+            n=pl.col("n").fill_null(0),
+        )
         .sort(keys)
     )
 
 
 def correlation_array(
-    correlations: pl.DataFrame, items: Sequence[str], years: Sequence[int] | None = None
+    correlations: pl.DataFrame, items: Sequence[str], years: Sequence[int]
 ) -> np.ndarray:
     """Order Matrices by Year and Item, Preserving Unobserved Pairs as NaN."""
-    ordered = (
-        correlations["year"].unique().sort().to_list() if years is None else list(years)
-    )
-    t = {year: i for i, year in enumerate(ordered)}
+    t = {year: i for i, year in enumerate(years)}
     j = {name: i for i, name in enumerate(items)}
     array = np.full((len(t), len(j), len(j)), np.nan)
     diag = np.arange(len(j))

@@ -3,7 +3,7 @@ import numpy as np
 import polars as pl
 import pytest
 from scipy.integrate import quad
-from scipy.optimize import minimize_scalar
+from scipy.optimize import brentq, minimize_scalar
 from scipy.special import ndtr
 from scipy.stats import multivariate_normal
 
@@ -16,21 +16,32 @@ from polarization.estimators.correlations import (
     fit_correlations,
 )
 from polarization.estimators.first_stage import FirstStage
-from polarization.estimators.measurement import pair_influences, pair_logp
+from polarization.estimators.measurement import (
+    _blocks,
+    pair_derivatives,
+    pair_influences,
+    pair_posterior,
+)
 from polarization.estimators.thresholds import ThresholdFit
 
-_logp = jax.jit(pair_logp)
 
-
-def _masses(a: np.ndarray, b: np.ndarray, rho: np.ndarray) -> np.ndarray:
-    return np.exp(_logp(rho, a, b))
+def _log_masses(rho: float, a: np.ndarray, b: np.ndarray) -> np.ndarray:
+    shape = len(a) + 1, len(b) + 1
+    cells = shape[0] * shape[1]
+    values = pair_posterior(
+        np.full(cells, rho),
+        np.tile(a, (cells, 1)),
+        np.tile(b, (cells, 1)),
+        np.eye(cells).reshape(cells, *shape),
+    )
+    return values.reshape(shape) - np.log1p(-rho * rho)
 
 
 @pytest.mark.parametrize("rho", [-0.999, -0.98, -0.45, 0.0, 0.37, 0.97, 0.999])
 def test_rectangle_probabilities(rho: float) -> None:
     """Match SciPy Rectangle Probabilities Across Finite and Infinite Edges."""
     a, b = np.array([-0.8, 0.4]), np.array([-0.7999, 0.1, 0.8])
-    p = _masses(a[None, :], b[None, :], np.array([rho]))
+    p = np.exp(_log_masses(rho, a, b))
     x, y = np.r_[-np.inf, a, np.inf], np.r_[-np.inf, b, np.inf]
     lower = np.stack(np.meshgrid(x[:-1], y[:-1], indexing="ij"), axis=-1)
     upper = np.stack(np.meshgrid(x[1:], y[1:], indexing="ij"), axis=-1)
@@ -41,7 +52,7 @@ def test_rectangle_probabilities(rho: float) -> None:
         abseps=1e-8,
         rng=np.random.default_rng(11),
     )
-    assert np.allclose(p[0], expected, atol=2e-6)
+    assert np.allclose(p, expected, atol=2e-6)
 
 
 @pytest.mark.slow
@@ -51,7 +62,9 @@ def test_recover_correlations(recovery: tuple[Survey, Truth, ThresholdFit]) -> N
     frame = fit_correlations(pairwise_margins(survey), fit)
     assert np.allclose(
         correlation_array(
-            frame.select("n", "rho", "item_b", "year", "item_a"), truth.items[::-1]
+            frame.select("n", "rho", "item_b", "year", "item_a"),
+            truth.items[::-1],
+            truth.years,
         ),
         truth.R[:, ::-1, ::-1],
         atol=0.04,
@@ -66,7 +79,9 @@ def test_missing_pair(simulated_survey: Survey, first_stage: FirstStage) -> None
     frame = fit_correlations(margins, first_stage.thresholds)
     assert frame["rho"].null_count() == 2
     assert frame.filter(pl.col("rho").is_null())["n"].to_list() == [0, 0]
-    assert np.isnan(correlation_array(frame, ["c", "a"])[1, 0, 1])
+    assert np.isnan(
+        correlation_array(frame, ["c", "a"], first_stage.years.tolist())[1, 0, 1]
+    )
 
 
 @pytest.mark.parametrize(
@@ -74,9 +89,9 @@ def test_missing_pair(simulated_survey: Survey, first_stage: FirstStage) -> None
 )
 def test_discordant_tail_mass(rho: float, expected: float) -> None:
     """Resolve Discordant Log Masses Even When the Probability Underflows."""
-    cut = np.array([[2.0]])
-    actual = _logp(np.array([rho]), cut, -cut)
-    assert float(actual[0, 1, 0]) == pytest.approx(expected, abs=2e-7, rel=0)
+    cut = np.array([2.0])
+    actual = _log_masses(rho, cut, -cut)
+    assert float(actual[1, 0]) == pytest.approx(expected, abs=2e-7, rel=0)
 
 
 @pytest.mark.parametrize(
@@ -152,22 +167,82 @@ def test_uninformative_correlation() -> None:
     assert np.isnan(_fit_batch(counts, np.array([[np.inf]]), np.array([[0.2]]))[0])
 
 
-def test_binary_cell_influences() -> None:
-    """Include the Correlation Prior Only in the Observed Information."""
-    counts = np.array([[[10.0, 20.0], [15.0, 25.0]]])
-    rho = np.array([0.75])
+@pytest.mark.parametrize(
+    ("rho", "a", "b"),
+    [(0.0, 0.0, -5.1), (0.99, 0.99, 1.0), (0.99999, 0.0, 0.0), (-0.99999, 0.0, 0.0)],
+)
+def test_binary_derivatives(rho: float, a: float, b: float) -> None:
+    """Match Analytic Binary Scores and Curvature in Both Item Orders."""
     signs = np.array([[1.0, -1.0], [-1.0, 1.0]])
-    masses = 0.25 + signs * np.arcsin(rho[0]) / (2 * np.pi)
-    score = signs / (2 * np.pi * np.sqrt(1 - rho[0] ** 2) * masses)
-    curvature = score**2 - rho[0] / (1 - rho[0] ** 2) * score
-    information = (counts * curvature).sum() + 2 * (1 + rho[0] ** 2) / (
-        1 - rho[0] ** 2
-    ) ** 2
-    cut = np.zeros((1, 1))
-    assert np.allclose(
-        pair_influences(rho, cut, cut, counts)[0],
-        score / information,
+    mass00 = quad(
+        lambda x: (
+            np.exp(-x * x / 2)
+            / np.sqrt(2 * np.pi)
+            * ndtr((b - rho * x) / np.sqrt(1 - rho * rho))
+        ),
+        -np.inf,
+        a,
+        epsabs=1e-15,
+    )[0]
+    mass = np.array(
+        [[mass00, ndtr(a) - mass00], [ndtr(b) - mass00, 1 - ndtr(a) - ndtr(b) + mass00]]
     )
+    density = np.exp(-((a - b) ** 2 / (1 - rho) + (a + b) ** 2 / (1 + rho)) / 4) / (
+        2 * np.pi * np.sqrt(1 - rho * rho)
+    )
+    score = signs * density / mass
+    curvature = score * (
+        rho / (1 - rho * rho)
+        - (a - b) ** 2 / (4 * (1 - rho) ** 2)
+        + (a + b) ** 2 / (4 * (1 + rho) ** 2)
+        - score
+    )
+    counts = np.array([[[2000.0, 1.0], [1.0, 2000.0]]])
+    information = (
+        -(counts * curvature).sum() + 2 * (1 + rho * rho) / (1 - rho * rho) ** 2
+    )
+    prior = 2 * (1 + rho * rho) / (1 - rho * rho) ** 2
+    for left, right, transpose in ((a, b, False), (b, a, True)):
+        # each one-cell table isolates that cell's curvature in the information
+        tables = np.concatenate((np.eye(4).reshape(4, 2, 2), counts))
+        inputs = next(
+            _blocks(
+                np.full(5, rho), np.full((5, 1), left), np.full((5, 1), right), tables
+            )
+        )[1]
+        with jax.enable_x64():
+            observed, info, da, _ = map(np.asarray, pair_derivatives(*inputs))
+        expected = score.T if transpose else score
+        cdf = ndtr((right - rho * left) / np.sqrt(1 - rho * rho))
+        density_at_cut = np.exp(-(left**2) / 2) / np.sqrt(2 * np.pi)
+        boundary = density_at_cut * np.array([[cdf, 1 - cdf], [-cdf, cdf - 1]])
+        mixed = expected * (
+            (rho * right - left) / (1 - rho * rho)
+            - boundary / (mass.T if transpose else mass)
+        )
+        np.testing.assert_allclose(da[:4, 0], mixed.ravel(), rtol=2e-5, atol=1e-8)
+        np.testing.assert_allclose(observed[4, :2, :2], expected, rtol=2e-6)
+        np.testing.assert_allclose(
+            info[:4],
+            prior - (curvature.T if transpose else curvature).ravel(),
+            rtol=2e-6,
+        )
+        np.testing.assert_allclose(
+            observed[4, :2, :2] / info[4], expected / information, rtol=2e-6
+        )
+
+
+@pytest.mark.parametrize("n", [4000, 40000])
+def test_concordant_boundary_mode(n: int) -> None:
+    """Resolve the Boundary Gap of the Penalized Binary Mode."""
+
+    def score(angle: float) -> float:
+        return n / (np.pi / 2 + angle) - 2 * np.tan(angle)
+
+    expected = np.sin(brentq(score, 0, np.pi / 2))
+    cuts = np.zeros((1, 1))
+    rho = _fit_batch(np.array([np.eye(2) * n / 2]), cuts, cuts)[0]
+    assert 1 - rho == pytest.approx(1 - expected, rel=2e-4, abs=0)
 
 
 def test_quadrature_switch_influences() -> None:
@@ -179,7 +254,7 @@ def test_quadrature_switch_influences() -> None:
     expected = [[9.83900935e-6, -8.16001001e-3], [-3.48358905e-5, 1.72302415e-5]]
     assert rho[0] == pytest.approx(0.97999866, abs=1e-7)
     np.testing.assert_allclose(
-        pair_influences(rho, a, b, counts)[0], expected, rtol=1e-5
+        pair_influences(rho, a, b, counts)[0][0], expected, rtol=1e-5
     )
 
 
@@ -189,4 +264,4 @@ def test_underflow_cell_influence() -> None:
     cut = np.array([[2.0]])
     influence = pair_influences(np.array([0.995]), cut, -cut, counts)
     # conditional-normal integration scaled by the finite corner density
-    assert influence[0, 1, 0] == pytest.approx(-0.00250077810528, rel=1e-7)
+    assert influence[0][0, 1, 0] == pytest.approx(-0.00250077810528, rel=1e-7)

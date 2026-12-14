@@ -14,7 +14,7 @@ from scipy.stats import binom, chi2, kstest
 
 from polarization.data.simulated import SimulationConfig, simulate
 from polarization.data.survey import Survey
-from polarization.estimators.measurement import pair_logp
+from polarization.estimators.measurement import MIN_CUTS, pad_to, pair_logp
 from polarization.estimators.sampling import cluster_membership, stratified_totals
 
 pytestmark = pytest.mark.assumptions
@@ -22,12 +22,13 @@ pytestmark = pytest.mark.assumptions
 
 @jax.jit
 def _probabilities(a: Array, b: Array, rho: Array) -> Array:
-    return jnp.exp(pair_logp(rho[None], a[None], b[None])[0])
+    return jnp.exp(pair_logp(rho[None], a[None], b[None], True)[0])
 
 
 _jacobian = jax.jit(jax.jacfwd(_probabilities, argnums=(0, 1, 2)))
 
 
+@jax.enable_x64()
 def _fit(observed: np.ndarray) -> np.ndarray:
     # start at independence and fit both sets of cuts and rho by fisher scoring
     na, nb = np.array(observed.shape) - 1
@@ -38,10 +39,21 @@ def _fit(observed: np.ndarray) -> np.ndarray:
     def unpack(point: np.ndarray) -> tuple[np.ndarray, np.ndarray, float]:
         return point[:na], point[na : na + nb], float(point[-1])
 
-    p = np.asarray(_probabilities(*unpack(theta)))
+    width = max(na, nb, MIN_CUTS)
+
+    def inputs(point: np.ndarray) -> tuple[np.ndarray, np.ndarray, float]:
+        a, b, rho = unpack(point)
+        return pad_to(a, (width,), np.inf), pad_to(b, (width,), np.inf), rho
+
+    def probabilities(point: np.ndarray) -> np.ndarray:
+        return np.asarray(_probabilities(*inputs(point)))[: na + 1, : nb + 1]
+
+    p = probabilities(theta)
     for _ in range(60):
-        a, b, rho = unpack(theta)
-        jac = np.dstack(_jacobian(a, b, rho))
+        left, right, corr = _jacobian(*inputs(theta))
+        jac = np.dstack(
+            (np.asarray(left)[:, :, :na], np.asarray(right)[:, :, :nb], corr)
+        )[: na + 1, : nb + 1]
         positive = p > 0
         root = np.sqrt(p[positive])
         direction = np.linalg.lstsq(
@@ -57,7 +69,7 @@ def _fit(observed: np.ndarray) -> np.ndarray:
             trial = theta + direction
             a, b, rho = unpack(trial)
             if abs(rho) < 1 and (np.diff(a) > 0).all() and (np.diff(b) > 0).all():
-                candidate = np.asarray(_probabilities(a, b, rho))
+                candidate = probabilities(trial)
                 if rel_entr(observed, candidate).sum() <= loss + 1e-15:
                     theta, p = trial, candidate
                     break

@@ -1,3 +1,4 @@
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 
 import numpy as np
@@ -22,11 +23,10 @@ class FirstStage:
     years: np.ndarray
     items: tuple[str, ...]
     thresholds: ThresholdFit
-    pairs: pl.DataFrame
     correlations: np.ndarray
     kernels: np.ndarray
     cluster_influences: tuple[np.ndarray, ...]
-    """Stratified Cluster Totals in Upper-Triangle Pair Order for Each Year."""
+    """Within-Year Cluster Influences and Compressed Contributions From Other Years."""
     scales: pl.DataFrame
     """Index Both Covariance Axes by These Observed (Year, Item) Rows."""
     covariance: np.ndarray
@@ -66,8 +66,12 @@ def fit_first_stage(survey: Survey) -> FirstStage:
     )
     _reject_keys(missing, "Missing Item-Year Keys")
 
-    thresholds = fit_thresholds(survey)
-    pairs = fit_correlations(pairwise_margins(survey), thresholds, influences=True)
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        margins = pool.submit(pairwise_margins, survey)
+        thresholds = fit_thresholds(survey)
+        people = annual_clusters(cluster_membership(survey))
+        sandwich = pool.submit(sampling_covariance, survey, thresholds, people)
+        pairs = fit_correlations(margins.result(), thresholds)
     keys = ["year", "item_a", "item_b"]
     _reject_keys(pairs.filter(n=0).select(keys), "Pairs Without Joint Respondents")
     _reject_keys(
@@ -75,19 +79,15 @@ def fit_first_stage(survey: Survey) -> FirstStage:
     )
     names = tuple(items)
     correlations = correlation_array(pairs, names, years.to_list())
-    people = annual_clusters(cluster_membership(survey))
-    influences = correlation_influences(survey, people, pairs, names, years.to_list())
-    variance = np.stack([np.einsum("cp,cp->p", z, z) for z in influences])
-    pairs = (
-        pairs.sort(keys)
-        .drop("influence", "width")
-        .with_columns(variance=pl.Series(variance.ravel()))
+    sampling = sandwich.result()
+    influences = correlation_influences(
+        survey, people, sampling.cuts, pairs, names, years.to_list()
     )
+    variance = np.stack([np.einsum("cp,cp->p", z, z) for z in influences])
     kernels = correlations**2
     a, b = np.triu_indices(len(names), 1)
     kernels[:, a, b] -= variance
     kernels[:, b, a] = kernels[:, a, b]
-    sampling = sampling_covariance(survey, thresholds, people)
     scales = sampling.index.join(
         thresholds.scales.select("year", "item", "s"),
         on=["year", "item"],
@@ -99,7 +99,6 @@ def fit_first_stage(survey: Survey) -> FirstStage:
         years.to_numpy(),
         names,
         thresholds,
-        pairs,
         correlations,
         kernels,
         influences,

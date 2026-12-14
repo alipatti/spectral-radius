@@ -1,5 +1,3 @@
-from dataclasses import replace
-
 import numpy as np
 import polars as pl
 import pytest
@@ -19,8 +17,7 @@ def test_joint_kernel_draws(first_stage: FirstStage) -> None:
     variance = (z**2).sum(axis=0)
     assert np.allclose(stage.kernels[year, a, b], rho**2 - variance)
     multipliers = np.random.default_rng(13).standard_normal((24, len(z)))
-    reordered = replace(stage, pairs=stage.pairs.reverse())
-    draws = reordered.draw_kernels(year, np.random.default_rng(13), 24)
+    draws = stage.draw_kernels(year, np.random.default_rng(13), 24)
     expected = (rho + multipliers @ z) ** 2 - 2 * variance
     assert np.allclose(draws[:, a, b], expected)
     assert np.array_equal(draws, draws.transpose(0, 2, 1))

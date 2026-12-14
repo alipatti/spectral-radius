@@ -10,6 +10,7 @@ import polars_readstat as prs
 import pytest
 
 from polarization.data.gss import load_gss, recode_gss
+from polarization.data.gss.download import REQUIRED_COLUMNS
 from polarization.data.gss.items import CODES
 from polarization.data.survey import Survey
 
@@ -96,8 +97,8 @@ def test_stale_columns(archive: bytes, tmp_path: Path) -> None:
     """Restore Missing Item Columns From the Cached Archive."""
     (tmp_path / "GSS_stata.zip").write_bytes(archive)
     parquet = tmp_path / "gss7224_r3a_opinions.parquet"
-    load_gss(tmp_path)
-    pl.read_parquet(parquet).drop("courts").write_parquet(parquet)
+    stale = {name: pl.Int32 for name in REQUIRED_COLUMNS if name != "courts"}
+    pl.DataFrame(schema=stale).write_parquet(parquet)
     survey = load_gss(tmp_path)
     assert survey.responses.filter(item="courts").sort("year", "respondent_id")[
         "response"

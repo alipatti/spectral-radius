@@ -1,18 +1,30 @@
 """Ordered-Probit Measurement Functions Shared by Fitting and Inference."""
 
-from collections.abc import Callable
+import os
+from collections.abc import Iterator
+from pathlib import Path
 
 import jax
 import jax.numpy as jnp
 import jax.scipy.special as sp
 import numpy as np
 from jax import Array, lax
+from scipy.special import ndtri
 
 __all__ = ["item_logp", "pair_logp"]
 
 
-type _Kernel = Callable[[Array, Array, Array, Array], Array]
-type _Batch = Callable[[np.ndarray, np.ndarray, np.ndarray, np.ndarray], np.ndarray]
+def configure_cache() -> None:
+    """Use the User Cache Unless the Caller Selected a JAX Cache."""
+    if jax.config.jax_compilation_cache_dir is None:
+        root = Path(os.environ.get("XDG_CACHE_HOME", ""))
+        if not root.is_absolute():
+            root = Path.home() / ".cache"
+
+        jax.config.update(
+            "jax_compilation_cache_dir", str(root / "polarization" / "jax")
+        )
+
 
 # use one compiled shape for the short item margins common in survey panels
 MIN_CUTS = 6
@@ -32,9 +44,14 @@ def pad_to(x: np.ndarray, shape: tuple[int, ...], fill: float = 0) -> np.ndarray
     )
 
 
-def _interval(low: Array, high: Array) -> Array:
+def _finite_width(low: Array, high: Array) -> Array:
+    finite = jnp.isfinite(low) & jnp.isfinite(high)
+    return jnp.where(finite, high, 0) - jnp.where(finite, low, 0)
+
+
+def _interval(low: Array, high: Array, width: Array) -> Array:
     # reflect the positive tail and differentiate unbounded intervals at finite points
-    valid = low < high
+    valid = (low < high) | (width > 0)
     lo, hi = jnp.where(valid, low, -1), jnp.where(valid, high, 1)
     x, y = jnp.where(lo > 0, -hi, lo), jnp.where(lo > 0, -lo, hi)
 
@@ -44,18 +61,84 @@ def _interval(low: Array, high: Array) -> Array:
             finite, sp.log_ndtr(jnp.where(finite, z, 0)), jnp.minimum(z, 0)
         )
 
+    # form the width before translating the bounds: even their difference
+    # can disappear when a narrow interval is far from the fitted location.
+    mid = jnp.where(jnp.isfinite(x), x, 0) + width / 2
+    narrow = (width > 0) & (width * (1 + abs(mid)) < 1e-5)
+    local = jnp.log(jnp.where(narrow, width, 1)) - mid**2 / 2 - np.log(2 * np.pi) / 2
+    x, y = jnp.where(narrow, -1, x), jnp.where(narrow, 1, y)
     upper = logcdf(y)
-    return jnp.where(valid, upper + jnp.log(-jnp.expm1(logcdf(x) - upper)), -jnp.inf)
+    return jnp.where(
+        valid,
+        jnp.where(narrow, local, upper + jnp.log(-jnp.expm1(logcdf(x) - upper))),
+        -jnp.inf,
+    )
 
 
+def inverse_margin(counts: np.ndarray) -> np.ndarray:
+    totals = counts.sum(axis=1, keepdims=True)
+    cumulative = counts.cumsum(axis=1)[:, :-1]
+    # use the smaller tail to retain exact infinities for empty end categories
+    upper = counts[:, ::-1].cumsum(axis=1)[:, -2::-1]
+    with np.errstate(invalid="ignore"):
+        return np.where(
+            cumulative < upper, ndtri(cumulative / totals), -ndtri(upper / totals)
+        )
+
+
+def location_scale(cuts: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+    sigma = np.ptp(cuts[0]) / np.ptp(cuts, axis=1)
+    return cuts[0].mean() - sigma * cuts.mean(axis=1), 2 * np.log(sigma)
+
+
+def margin_parameters(counts: np.ndarray) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """Invert the Margins and Align Their Locations and Scales to the Base Year."""
+    cuts = inverse_margin(counts)
+    return cuts, *location_scale(cuts)
+
+
+@jax.enable_x64()
+@jax.jit
+def standardized_cuts(cuts: Array, mu: Array | float, s: Array | float) -> Array:
+    cuts = jnp.asarray(cuts, dtype=jnp.float64)
+    finite = jnp.isfinite(cuts)
+    return jnp.where(
+        finite,
+        (jnp.where(finite, cuts, 0) - mu)
+        * jnp.exp(-jnp.asarray(s, dtype=jnp.float64) / 2),
+        cuts,
+    )
+
+
+def empirical_influence(cuts: np.ndarray, counts: np.ndarray) -> np.ndarray:
+    """Differentiate Finite Empirical Cuts With Respect to Category Counts."""
+    result = np.zeros((len(counts), len(cuts)))
+    finite = np.isfinite(cuts)
+    if finite.any():
+        lower = counts.cumsum()[:-1][finite]
+        upper = counts[::-1].cumsum()[-2::-1][finite]
+        below = np.arange(len(counts))[:, None] <= np.flatnonzero(finite)
+        result[:, finite] = (
+            np.where(below, upper, -lower)
+            * np.sqrt(2 * np.pi)
+            * np.exp(cuts[finite] ** 2 / 2)
+            / counts.sum() ** 2
+        )
+    return result
+
+
+@jax.enable_x64()
 def item_logp(cuts: Array, mu: Array | float = 0.0, s: Array | float = 0.0) -> Array:
     """Map Invariant Cuts, Location, and Log Variance to Category Log Masses."""
-    finite = jnp.isfinite(cuts)
-    a = (jnp.where(finite, cuts, 0) - mu) * jnp.exp(-s / 2)
-    edges = jnp.r_[-jnp.inf, jnp.where(finite, a, cuts), jnp.inf]
-    return _interval(edges[:-1], edges[1:])
+    edges = jnp.r_[-jnp.inf, jnp.asarray(cuts, dtype=jnp.float64), jnp.inf]
+    a = standardized_cuts(edges, mu, s)
+    width = _finite_width(edges[:-1], edges[1:]) * jnp.exp(
+        -jnp.asarray(s, dtype=jnp.float64) / 2
+    )
+    return _interval(a[:-1], a[1:], width)
 
 
+@jax.enable_x64()
 @jax.jit(static_argnums=1)
 def unpack(theta: Array, cuts: int) -> tuple[Array, Array, Array]:
     tau = theta[0] + jnp.r_[0.0, jnp.cumsum(jnp.exp(theta[1:cuts]))]
@@ -70,27 +153,53 @@ def _loss(theta: Array, counts: Array, ncuts: int) -> Array:
     return -jnp.sum(counts * jnp.where(counts > 0, logp, 0))
 
 
-item_objective = jax.jit(jax.value_and_grad(_loss))
+item_objective = jax.enable_x64()(jax.jit(jax.value_and_grad(_loss)))
 
 
 def _local(theta: Array) -> Array:
     return item_logp(theta[:-2], theta[-2], theta[-1])
 
 
+@jax.enable_x64()
 @jax.jit
-def item_derivatives(theta: Array, counts: Array) -> tuple[Array, Array]:
+def item_derivatives(theta: Array, counts: Array) -> tuple[Array, Array, Array]:
     def loss(point: Array) -> Array:
         return -jnp.dot(counts, jnp.where(counts > 0, _local(point), 0))
 
-    return jax.jacfwd(_local)(theta), jax.hessian(loss)(theta)
+    jac = jax.jacfwd(lambda x: standardized_cuts(x[:-2], x[-2], x[-1]))(theta)
+    return jax.jacfwd(_local)(theta), jax.hessian(loss)(theta), jac
 
 
-# gauss-legendre nodes for corner corrections and tanh-sinh nodes for rare cells
+def item_system(
+    tau: np.ndarray, mu: np.ndarray, s: np.ndarray, counts: np.ndarray
+) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """Assemble Cell Scores, Observed Information, and Cut Jacobians Across Years."""
+    years, categories = counts.shape
+    cuts = len(tau)
+    width = max(MIN_CUTS, cuts)
+    size = cuts + 2 * (years - 1)
+    scores = np.zeros((years, categories, size))
+    jacobian = np.zeros((years, cuts, size))
+    information = np.zeros((size, size))
+    padded = pad_to(tau, (width,), np.inf)
+    for t, margin in enumerate(counts):
+        active = np.r_[:cuts, width : width + 2] if t else np.arange(cuts)
+        cols = np.r_[:cuts, cuts + 2 * t - 2 : cuts + 2 * t] if t else active
+        score, hessian, jac = map(
+            np.asarray,
+            item_derivatives(np.r_[padded, mu[t], s[t]], pad_to(margin, (width + 1,))),
+        )
+        scores[t][:, cols] = score[:categories, active]
+        jacobian[t][:, cols] = jac[:cuts, active]
+        information[np.ix_(cols, cols)] += hessian[np.ix_(active, active)]
+    return scores, information, jacobian
+
+
+# gauss-legendre quadrature on the correlation angle and the conditional intervals
 _NODES, _WEIGHTS = np.polynomial.legendre.leggauss(32)
-_GRID = np.arange(-64, 65) * 0.05
-_RIGHT = 1 / (1 + np.exp(np.pi * np.sinh(_GRID)))
-_LEFT = _RIGHT[::-1].copy()
-_LOG_WEIGHT = np.log(0.05 * np.pi * np.cosh(_GRID) * _LEFT * _RIGHT)
+_LEFT = (_NODES + 1) / 2
+_RIGHT = _LEFT[::-1].copy()
+_LOG_WEIGHT = np.log(_WEIGHTS / 2)
 
 
 def _corner_logp(r: Array, a: Array, b: Array) -> Array:
@@ -111,18 +220,41 @@ def _corner_logp(r: Array, a: Array, b: Array) -> Array:
 def _conditional_logp(r: Array, bounds: Array) -> Array:
     finite = jnp.isfinite(bounds)
     edges = jnp.where(finite, bounds, 0)
-    radius = jnp.max(jnp.abs(edges)) + 14
+    radius = lax.stop_gradient(jnp.max(jnp.abs(edges)) + 14)
     low = jnp.where(finite[0], bounds[0], -radius)
     high = jnp.where(finite[1], bounds[1], radius)
     # split at conditional changes of category and constrained density modes
     cross = edges[2:] / jnp.where(jnp.abs(r) > 1e-12, r, 1)
-    breaks = jnp.sort(jnp.clip(jnp.r_[low, high, cross, r * edges[2:]], low, high))
+    sd = jnp.sqrt((1 - r) * (1 + r))
+    transition = 8 * sd / jnp.maximum(abs(r), 1e-12)
+
+    # extremely discordant rectangles concentrate at their nearest corner
+    def corner_width(x: Array) -> Array:
+        nearest = jnp.clip(r * x, bounds[2], bounds[3])
+        distance = abs(x - r * nearest)
+        return 36 * sd**2 / jnp.maximum(sd, distance)
+
+    interior = lax.stop_gradient(
+        jnp.r_[
+            cross,
+            cross - transition,
+            cross + transition,
+            r * edges[2:],
+            low + corner_width(low),
+            high - corner_width(high),
+        ]
+    )
+    interior = jnp.where(
+        interior <= low, low, jnp.where(interior >= high, high, interior)
+    )
+    breaks = jnp.sort(jnp.r_[low, high, interior])
     width = jnp.diff(breaks)[:, None]
     x = _RIGHT * breaks[:-1, None] + _LEFT * breaks[1:, None]
-    sd = jnp.sqrt((1 - r) * (1 + r))
     lower, u = (edges[2] - r * x) / sd, (edges[3] - r * x) / sd
     logp = _interval(
-        jnp.where(finite[2], lower, -jnp.inf), jnp.where(finite[3], u, jnp.inf)
+        jnp.where(finite[2], lower, -jnp.inf),
+        jnp.where(finite[3], u, jnp.inf),
+        _finite_width(bounds[2], bounds[3]) / sd,
     )
     logs = logp - x * x / 2 - np.log(2 * np.pi) / 2 + _LOG_WEIGHT
     return sp.logsumexp(
@@ -130,11 +262,13 @@ def _conditional_logp(r: Array, bounds: Array) -> Array:
     )
 
 
-def pair_logp(r: Array, a: Array, b: Array, occupied: Array | bool = True) -> Array:
+@jax.enable_x64()
+def pair_logp(r: Array, a: Array, b: Array, occupied: Array | bool) -> Array:
     """Evaluate Joint Log Masses for a Batch of Correlations and Fixed Margins.
 
-    Replace the item and pair log masses together to change the response model.
+    The inverse margins and location-scale coordinates above define the item inputs.
     """
+    r, a, b = (jnp.asarray(v, dtype=jnp.float64) for v in (r, a, b))
     logp = jax.vmap(_corner_logp)(r, a, b)
     x, y = (
         jnp.pad(c, ((0, 0), (1, 1)), constant_values=(-jnp.inf, jnp.inf))
@@ -167,54 +301,93 @@ def pair_logp(r: Array, a: Array, b: Array, occupied: Array | bool = True) -> Ar
     return jnp.where(valid, lax.cond(direct.any(), refine, lambda v: v, logp), -jnp.inf)
 
 
+def _log_prior(r: Array) -> Array:
+    return jnp.log1p(-r * r)
+
+
+@jax.jit(compiler_options={"xla_backend_optimization_level": 1})
 def _posterior(r: Array, a: Array, b: Array, counts: Array) -> Array:
     occupied = counts > 0
     logp = pair_logp(r, a, b, occupied)
-    return jnp.sum(counts * jnp.where(occupied, logp, 0), axis=(1, 2)) + jnp.log1p(
-        -r * r
-    )
+    return jnp.sum(counts * jnp.where(occupied, logp, 0), axis=(1, 2)) + _log_prior(r)
 
 
-def _derivative(function: _Kernel) -> _Kernel:
-    # each output table depends only on its own correlation
-    def first(r: Array, *args: Array) -> Array:
-        return jax.jvp(lambda x: function(x, *args), (r,), (jnp.ones_like(r),))[1]
+@jax.jit(compiler_options={"xla_backend_optimization_level": 1})
+def pair_derivatives(
+    r: Array, a: Array, b: Array, counts: Array
+) -> tuple[Array, Array, Array, Array]:
+    """Differentiate Cell Scores in Rho and Both Sets of Cutpoints."""
 
-    return first
+    def scores(r: Array, a: Array, b: Array) -> Array:
+        return jax.jvp(
+            lambda x: pair_logp(x, a, b, counts > 0), (r,), (jnp.ones_like(r),)
+        )[1]
 
-
-def _influence(r: Array, a: Array, b: Array, counts: Array) -> Array:
-    score = _derivative(pair_logp)(r, a, b, counts > 0)
-    information = -_derivative(_derivative(_posterior))(r, a, b, counts)
-    return jnp.where(counts > 0, score / information[:, None, None], 0)
-
-
-def _batched(function: _Kernel) -> _Batch:
-    compiled = jax.jit(function)
-
-    def call(
-        r: np.ndarray, a: np.ndarray, b: np.ndarray, counts: np.ndarray
-    ) -> np.ndarray:
-        n, left, right = counts.shape
-        width = max(MIN_CUTS + 1, left, right)
-        batch = 512
-        rows = max(batch, ((n + batch - 1) // batch) * batch)
-
-        args = (
-            pad_to(r, (rows,)),
-            pad_to(a, (rows, width - 1), np.inf),
-            pad_to(b, (rows, width - 1), np.inf),
-            pad_to(counts, (rows, width, width)),
+    # alternating cuts affect opposite edges of each cell, so two directions
+    # per axis suffice for all mixed partials. the fifth gives rho curvature.
+    def direction(k: Array) -> tuple[Array, Array]:
+        da = jnp.isfinite(a) & (jnp.arange(a.shape[1]) % 2 == k)
+        db = jnp.isfinite(b) & (jnp.arange(b.shape[1]) % 2 == k - 2)
+        return jax.jvp(
+            scores,
+            (r, a, b),
+            (jnp.full_like(r, k == 4), da.astype(a.dtype), db.astype(b.dtype)),
         )
-        blocks = [
-            compiled(*(x[i : i + batch] for x in args)) for i in range(0, rows, batch)
-        ]
-        result = np.concatenate(blocks)[:n]
-        return result if result.ndim == 1 else result[:, :left, :right]
 
-    return call
+    score, derivative = jax.vmap(direction, out_axes=(None, 0))(jnp.arange(5))
+
+    def mixed(axis: int, width: int) -> Array:
+        partial = derivative[2 * axis : 2 * axis + 2] * counts
+        summed = partial.sum(axis=3 - axis)
+        idx = jnp.arange(width)
+        return (summed[idx % 2, :, idx] + summed[idx % 2, :, idx + 1]).T
+
+    prior = jax.vmap(jax.grad(jax.grad(_log_prior)))(r)
+    information = -prior - (counts * derivative[4]).sum(axis=(1, 2))
+    return score, information, mixed(0, a.shape[1]), mixed(1, b.shape[1])
 
 
-log_margins = jax.jit(jax.vmap(item_logp, (0, None, None)))
-pair_posterior = _batched(_posterior)
-pair_influences = _batched(_influence)
+def _blocks(
+    r: np.ndarray, a: np.ndarray, b: np.ndarray, counts: np.ndarray
+) -> Iterator[tuple[int, tuple[np.ndarray, ...]]]:
+    n, left, right = counts.shape
+    dims = max(MIN_CUTS + 1, left), max(MIN_CUTS + 1, right)
+    start = 0
+    while start < n:
+        batch = 512 if n - start >= 512 and max(dims) <= 16 else 16
+        stop = min(start + batch, n)
+        yield (
+            stop - start,
+            (
+                pad_to(r[start:stop], (batch,)),
+                pad_to(a[start:stop], (batch, dims[0] - 1), np.inf),
+                pad_to(b[start:stop], (batch, dims[1] - 1), np.inf),
+                pad_to(counts[start:stop], (batch, *dims)),
+            ),
+        )
+        start = stop
+
+
+@jax.enable_x64()
+def pair_posterior(
+    r: np.ndarray, a: np.ndarray, b: np.ndarray, counts: np.ndarray
+) -> np.ndarray:
+    blocks = [(n, _posterior(*args)) for n, args in _blocks(r, a, b, counts)]
+    return np.concatenate([np.asarray(value)[:n] for n, value in blocks])
+
+
+@jax.enable_x64()
+def pair_influences(
+    r: np.ndarray, a: np.ndarray, b: np.ndarray, counts: np.ndarray
+) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    blocks = [(n, pair_derivatives(*args)) for n, args in _blocks(r, a, b, counts)]
+    score, information, left, right = (
+        np.concatenate([np.asarray(outputs[k])[:n] for n, outputs in blocks])
+        for k in range(4)
+    )
+    na, nb = counts.shape[1:]
+    return (
+        score[:, :na, :nb] / information[:, None, None],
+        left[:, : na - 1] / information[:, None],
+        right[:, : nb - 1] / information[:, None],
+    )

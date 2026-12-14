@@ -2,11 +2,24 @@ from dataclasses import dataclass
 
 import numpy as np
 import polars as pl
-from scipy.sparse import block_diag, coo_array, csr_array
+from scipy.sparse import coo_array, csr_array
 
 from polarization.data.survey import Survey
-from polarization.estimators.measurement import MIN_CUTS, item_derivatives
+from polarization.estimators.measurement import (
+    empirical_influence,
+    item_system,
+    location_scale,
+)
 from polarization.estimators.thresholds import ThresholdFit
+
+
+@dataclass(frozen=True)
+class CutInfluence:
+    """Map Source Cluster Scores to One Item-Year's Fitted Cuts."""
+
+    rows: slice
+    scores: np.ndarray
+    jacobian: np.ndarray
 
 
 @dataclass(frozen=True)
@@ -15,10 +28,7 @@ class SamplingCovariance:
 
     index: pl.DataFrame
     covariance: np.ndarray
-
-
-type _Counts = dict[tuple[int, str, int], float]
-type _Influences = dict[tuple[int, str], tuple[np.ndarray, np.ndarray]]
+    cuts: dict[tuple[int, str], CutInfluence]
 
 
 def cluster_membership(survey: Survey) -> pl.DataFrame:
@@ -91,24 +101,29 @@ def annual_clusters(people: pl.DataFrame) -> dict[int, AnnualClusters]:
 
 def correlation_influences(
     survey: Survey,
-    people: pl.DataFrame | dict[int, AnnualClusters],
+    clusters: dict[int, AnnualClusters],
+    cuts: dict[tuple[int, str], CutInfluence],
     pairs: pl.DataFrame,
     items: tuple[str, ...],
     years: list[int],
 ) -> tuple[np.ndarray, ...]:
     """Aggregate Pair Influences in Upper-Triangle Order Within Each Year."""
     responses = survey.responses.partition_by("year", as_dict=True)
-    clusters = annual_clusters(people) if isinstance(people, pl.DataFrame) else people
     yearly_pairs = pairs.partition_by("year", as_dict=True)
     first, second = np.triu_indices(len(items), 1)
     item_index = {name: index for index, name in enumerate(items)}
     pair_index = np.empty((len(items), len(items)), dtype=np.intp)
     pair_index[first, second] = pair_index[second, first] = np.arange(len(first))
     results = []
+    cluster_rows = _cluster_rows(clusters)
 
     for year in years:
         cluster = clusters[year]
         totals = np.zeros((len(cluster.strata), len(first)))
+
+        widths = [cuts[year, item].jacobian.shape[1] for item in items]
+        offsets_by_item = np.r_[0, np.cumsum(widths)]
+        sensitivity = np.zeros((offsets_by_item[-1], len(first)))
 
         if len(first):
             answers = responses[(year,)]
@@ -128,6 +143,16 @@ def correlation_influences(
                     [item_index[name] for name in batch[key]]
                     for key in ("item_a", "item_b")
                 )
+                indices = pair_index[left, right]
+                for i, j, col, partial in zip(
+                    left, right, indices, batch["sensitivity"].to_list(), strict=True
+                ):
+                    sensitivity[offsets_by_item[i] : offsets_by_item[i + 1], col] = (
+                        partial[: widths[i]]
+                    )
+                    sensitivity[offsets_by_item[j] : offsets_by_item[j + 1], col] = (
+                        partial[widths[i] :]
+                    )
                 a, b = response[left], response[right]
                 width = batch["width"].to_numpy()[:, None]
                 lengths = batch["influence"].list.len().to_numpy().astype(np.intp)
@@ -138,16 +163,42 @@ def correlation_influences(
                 lookup = np.r_[
                     0.0, batch["influence"].explode(empty_as_null=False).to_numpy()
                 ]
-                totals[:, pair_index[left, right]] = cluster.weights @ lookup[cells].T
+                totals[:, indices] = cluster.weights @ lookup[cells].T
 
-        results.append(stratified_totals(totals, cluster.strata))
+        totals = stratified_totals(totals, cluster.strata)
+        projected = np.zeros(
+            (max(r.stop for r in cluster_rows.values()), offsets_by_item[-1])
+        )
+        for i, item in enumerate(items):
+            cut = cuts[year, item]
+            projected[cut.rows, offsets_by_item[i] : offsets_by_item[i + 1]] = (
+                cut.scores @ cut.jacobian
+            )
+        own = cluster_rows[year]
+        totals += projected[own] @ sensitivity
+        outside = np.vstack((projected[: own.start], projected[own.stop :]))
+        active = np.any(outside != 0, axis=0)
+
+        if active.any():
+            # compress the independent Gaussian multipliers from other survey years
+            shared = outside[:, active]
+            eigenvalues, basis = np.linalg.eigh(shared.T @ shared)
+            factor = (basis * np.sqrt(eigenvalues.clip(min=0))) @ basis.T
+            totals = np.vstack((totals, factor @ sensitivity[active]))
+
+        results.append(totals)
 
     return tuple(results)
 
 
-def _cluster_products(
+def _cluster_rows(clusters: dict[int, AnnualClusters]) -> dict[int, slice]:
+    ends = np.r_[0, np.cumsum([len(clusters[y].strata) for y in sorted(clusters)])]
+    return {y: slice(ends[i], ends[i + 1]) for i, y in enumerate(sorted(clusters))}
+
+
+def _cluster_counts(
     survey: Survey, fits: pl.DataFrame, clusters: dict[int, AnnualClusters]
-) -> tuple[dict[int, np.ndarray], _Counts]:
+) -> dict[tuple[int, str], tuple[np.ndarray, np.ndarray]]:
     cells = fits.select(
         "year",
         "item",
@@ -162,7 +213,6 @@ def _cluster_products(
     )
     # each column is an item-category indicator and each row is a sampling cluster
     observations = responses.partition_by("year", as_dict=True)
-    grams = {}
     counts = {}
 
     for (year,), group in cells.partition_by("year", as_dict=True).items():
@@ -175,115 +225,85 @@ def _cluster_products(
         ).tocsr()
         design = (cluster.weights @ indicators).toarray()
         adjusted = stratified_totals(design, cluster.strata)
-        grams[year] = adjusted.T @ adjusted
-        counts.update(
-            zip(
-                group.select("year", "item", "response").iter_rows(),
-                design.sum(axis=0),
-                strict=True,
-            )
-        )
+        margin = design.sum(axis=0)
+        for (item,), cells in group.partition_by("item", as_dict=True).items():
+            cols = cells["column"].to_numpy()
+            counts[year, item] = margin[cols], adjusted[:, cols]
 
-    return grams, counts
-
-
-def _item_influences(
-    item: str,
-    group: pl.DataFrame,
-    positions: dict[tuple[int, str], int],
-    counts: _Counts,
-) -> tuple[_Influences, list[int]]:
-    years = group["year"].to_list()
-    tau = np.asarray(group["a"][0])
-    # pool globally empty categories that share a boundary
-    distinct = np.unique(tau[np.isfinite(tau)])
-    category = np.searchsorted(distinct, np.r_[-np.inf, tau], side="right")
-    valid = [i for i, s in enumerate(group["s"]) if s is not None]
-    slots = np.array([positions[(years[i], item)] for i in valid[1:]], dtype=int)
-    missing = [
-        positions[(year, item)] for i, year in enumerate(years[1:], 1) if i not in valid
-    ]
-
-    if not slots.size:
-        return {}, missing
-
-    cuts_n = len(distinct)
-    padded = np.pad(distinct, (0, max(0, MIN_CUTS - cuts_n)), constant_values=np.inf)
-    active = np.r_[:cuts_n, len(padded), len(padded) + 1]
-    size = cuts_n + 2 * len(slots)
-    hessian = np.zeros((size, size))
-    rows = []
-
-    for t, i in enumerate(valid):
-        year = years[i]
-        theta = np.r_[padded, group["mu"][i], group["s"][i]]
-        n = [counts[year, item, k] for k in range(1, len(tau) + 2)]
-        local, h = map(
-            np.asarray,
-            item_derivatives(
-                theta, np.bincount(category, weights=n, minlength=len(padded) + 1)
-            ),
-        )
-        local, h = local[:, active], h[np.ix_(active, active)]
-        cols = list(range(cuts_n))
-
-        if t:
-            cols.extend((cuts_n + 2 * t - 2, cuts_n + 2 * t - 1))
-
-        width = len(cols)
-        hessian[np.ix_(cols, cols)] += h[:width, :width]
-        rows.append((year, cols, local[category, :width]))
-
-    targets = np.arange(cuts_n + 1, size, 2)
-    inverse = np.linalg.solve(hessian, np.eye(size)[:, targets])
-
-    influences = {
-        (year, item): (slots, local @ inverse[cols]) for year, cols, local in rows
-    }
-    return influences, missing
+    return counts
 
 
 def sampling_covariance(
-    survey: Survey,
-    thresholds: ThresholdFit,
-    people: pl.DataFrame | dict[int, AnnualClusters] | None = None,
+    survey: Survey, thresholds: ThresholdFit, clusters: dict[int, AnnualClusters]
 ) -> SamplingCovariance:
-    """Project Clustered Weighted Scores Through Each Item's Observed Hessian."""
-    scales = thresholds.scales.sort("year", "item")
-    index = scales.filter(pl.col("year") != pl.col("year").min().over("item")).select(
-        "year", "item"
-    )
+    """Project Clustered Category Counts Onto Fitted Scales and Standardized Cuts."""
+    index = thresholds.scales.filter(
+        pl.col("year") != pl.col("year").min().over("item")
+    ).select("year", "item")
     positions = {key: i for i, key in enumerate(index.iter_rows())}
-    result = np.zeros((len(index), len(index)))
-    cuts = thresholds.standardized.sort("cut").group_by("year", "item").agg("a")
-    fits = scales.join(cuts, on=["year", "item"], validate="1:1").sort("year", "item")
-    if people is None:
-        people = cluster_membership(survey)
-
-    clusters = annual_clusters(people) if isinstance(people, pl.DataFrame) else people
-    grams, counts = _cluster_products(survey, fits, clusters)
-    influences = {}
-    missing = []
+    fits = (
+        thresholds.standardized.sort("cut")
+        .group_by("year", "item")
+        .agg("a")
+        .sort("item", "year")
+    )
+    counts = _cluster_counts(survey, fits, clusters)
+    rows = _cluster_rows(clusters)
+    n = sum(len(c.strata) for c in clusters.values())
+    scales = np.zeros((n, len(index)))
+    cuts = {}
 
     for (item,), group in fits.partition_by("item", as_dict=True).items():
-        scores, unidentified = _item_influences(item, group, positions, counts)
-        influences.update(scores)
-        missing.extend(unidentified)
+        years = group["year"].to_list()
+        a = [np.asarray(v, dtype=float) for v in group["a"]]
+        distinct = [np.unique(v[np.isfinite(v)]) for v in a]
+        regular = [t for t, v in enumerate(distinct) if len(v) >= 2]
 
-    # project each year's category cross-products onto the full log-scale index
-    for (year,), group in fits.partition_by("year", as_dict=True).items():
-        blocks, columns = [], []
+        for t, year in enumerate(years):
+            key = year, item
+            if len(distinct[t]) <= 2:
+                margin, adjusted = counts[key]
+                cuts[key] = CutInfluence(
+                    rows[year], adjusted, empirical_influence(a[t], margin)
+                )
+            if key in positions and (
+                not regular or regular[0] != 0 or t not in regular
+            ):
+                scales[:, positions[key]] = np.nan
 
-        for item, a in group.select("item", "a").iter_rows():
-            slots, block = influences.get((year, item), ([], np.empty((len(a) + 1, 0))))
-            blocks.append(coo_array(block))
-            columns.extend(slots)
+        if not regular:
+            continue
 
-        if columns:
-            projection = block_diag(blocks, format="csr")
-            gram = grams[year]
-            projected = projection.T @ gram
-            result[np.ix_(columns, columns)] += (projection.T @ projected.T).T
+        base = distinct[regular[0]]
+        mu, s = location_scale(np.stack([distinct[t] for t in regular]))
+        categories = [
+            np.searchsorted(distinct[t], np.r_[-np.inf, a[t]], side="right")
+            for t in regular
+        ]
+        margins = np.stack(
+            [
+                np.bincount(
+                    cat, weights=counts[years[t], item][0], minlength=len(base) + 1
+                )
+                for t, cat in zip(regular, categories, strict=True)
+            ]
+        )
+        local, information, jac = item_system(base, mu, s, margins)
+        scores = np.zeros((n, len(information)))
+        for k, (t, cat) in enumerate(zip(regular, categories, strict=True)):
+            scores[rows[years[t]]] = counts[years[t], item][1] @ local[k, cat]
 
-    result[missing, :] = result[:, missing] = np.nan
-    return SamplingCovariance(index, result)
+        influence = np.linalg.solve(information, scores.T).T
+        for k, t in enumerate(regular):
+            key = years[t], item
+            if len(base) > 2:
+                finite = np.isfinite(a[t])
+                gradient = np.zeros((len(information), len(a[t])))
+                gradient[:, finite] = jac[
+                    k, np.searchsorted(distinct[t], a[t][finite])
+                ].T
+                cuts[key] = CutInfluence(slice(None), influence, gradient)
+            if k and regular[0] == 0:
+                scales[:, positions[key]] = influence[:, len(base) + 2 * k - 1]
+
+    return SamplingCovariance(index, scales.T @ scales, cuts)

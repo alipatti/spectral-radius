@@ -11,7 +11,11 @@ from polarization.data.simulated import (
     simulate_responses,
 )
 from polarization.data.survey import Survey
-from polarization.estimators.sampling import sampling_covariance
+from polarization.estimators.sampling import (
+    annual_clusters,
+    cluster_membership,
+    sampling_covariance,
+)
 from polarization.estimators.thresholds import (
     ThresholdFit,
     fit_thresholds,
@@ -56,7 +60,9 @@ def monte_carlo(
         sample = simulate_responses(truth, config, rng)
         survey = duplicate_within_psu(sample)
         fit = fit_thresholds(survey)
-        sampling = sampling_covariance(survey, fit)
+        sampling = sampling_covariance(
+            survey, fit, annual_clusters(cluster_membership(survey))
+        )
         scales = sampling.index.join(
             fit.scales, on=["year", "item"], validate="1:1", maintain_order="left"
         )["s"]
