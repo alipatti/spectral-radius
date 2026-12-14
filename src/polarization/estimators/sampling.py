@@ -57,24 +57,24 @@ def fit_year_kernel(
     """Estimate and Linearize the Annual Upper Triangle."""
     items = cluster.items
     first, second = np.triu_indices(len(items), 1)
+    pairs, estimates, cell, da, db = fitted_pairs(cluster, fits, first, second)
     rho = np.full(len(first), np.nan)
-    totals = np.zeros((len(cluster.strata), len(first)))
+    rho[pairs] = estimates
     widths = cluster.categories - 1
+    padded = np.zeros((len(items), da.shape[1], len(first)))
+    padded[first[pairs], :, pairs] = da
+    padded[second[pairs], :, pairs] = db
+    sensitivity = padded[np.arange(da.shape[1]) < widths[:, None]]
     offsets_by_item = np.r_[0, np.cumsum(widths)]
-    sensitivity = np.zeros((offsets_by_item[-1], len(first)))
-    for indices, estimates, cell, da, db in fitted_pairs(cluster, fits, first, second):
-        left, right = first[indices], second[indices]
-        rho[indices] = estimates
-        for row, (i, j, col) in enumerate(zip(left, right, indices, strict=True)):
-            sensitivity[offsets_by_item[i] : offsets_by_item[i + 1], col] = da[
-                row, : widths[i]
-            ]
-            sensitivity[offsets_by_item[j] : offsets_by_item[j + 1], col] = db[
-                row, : widths[j]
-            ]
-        a, b = cluster.answers[left], cluster.answers[right]
-        scores = cell[np.arange(len(left))[:, None], a, b]
-        totals[:, indices] = cluster.cluster_totals(
+
+    # bound the respondent-by-pair score matrix
+    totals = np.zeros((len(cluster.strata), len(first)))
+    for start in range(0, len(pairs), 128):
+        chunk = slice(start, start + 128)
+        index = pairs[chunk]
+        a, b = cluster.answers[first[index]], cluster.answers[second[index]]
+        scores = cell[chunk][np.arange(len(index))[:, None], a, b]
+        totals[:, index] = cluster.cluster_totals(
             np.where((a >= 0) & (b >= 0), scores, 0).T
         )
 

@@ -1,11 +1,14 @@
-from collections.abc import Iterator
-
 import numpy as np
 from scipy.optimize.elementwise import find_minimum
 
 from polarization.data.design import SurveyYear
 from polarization.data.margins import pair_counts
-from polarization.estimators.measurement import pair_derivatives, pair_likelihood
+from polarization.estimators.measurement import (
+    MIN_CUTS,
+    pad_to,
+    pair_derivatives,
+    pair_likelihood,
+)
 from polarization.estimators.thresholds import ItemFit
 
 
@@ -78,39 +81,36 @@ def _fit_batch(counts: np.ndarray, a: np.ndarray, b: np.ndarray) -> np.ndarray:
 
 def fitted_pairs(
     design: SurveyYear, fits: dict[str, ItemFit], left: np.ndarray, right: np.ndarray
-) -> Iterator[tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray]]:
+) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
     """Fit Occupied Pair Tables in Annual Upper-Triangle Coordinates."""
-    weighted = pair_counts(design)
-    cuts = [
-        fits[item].a[np.searchsorted(fits[item].years, design.year)]
-        for item in design.items
-    ]
-    widths = design.categories - 1
-    shapes = np.column_stack((widths[left], widths[right]))
-    for na, nb in np.unique(shapes, axis=0):
-        indices = np.flatnonzero((shapes == (na, nb)).all(axis=1))
-        size = min(4096, max(1, 400000 // ((na + 1) * (nb + 1))))
-        for start in range(0, len(indices), size):
-            pairs = indices[start : start + size]
-            i, j = left[pairs], right[pairs]
-            rows = design.offsets[i, None] + np.arange(na + 1)
-            columns = design.offsets[j, None] + np.arange(nb + 1)
-            tables = weighted[rows[:, :, None], columns[:, None, :]]
-            a = np.stack([cuts[k] for k in i])
-            b = np.stack([cuts[k] for k in j])
-            joint = tables.any(axis=(1, 2))
-            if not joint.any():
-                continue
-            pairs, tables, a, b = pairs[joint], tables[joint], a[joint], b[joint]
-            rho = _fit_batch(tables, a, b)
-            if not np.isfinite(rho).all():
-                invalid = [
-                    (design.year, design.items[left[k]], design.items[right[k]])
-                    for k in pairs[~np.isfinite(rho)][:5]
-                ]
-                raise ValueError(f"Unidentified Correlations: {invalid}")
+    # pad items to one width so that each year fits in a few large batches.
+    # this assumes short scales: one wide item would pad every pair to its width.
+    width = max(MIN_CUTS, design.categories.max() - 1)
+    cuts = np.stack(
+        [
+            pad_to(
+                fits[name].a[np.searchsorted(fits[name].years, design.year)],
+                (width,),
+                np.inf,
+            )
+            for name in design.items
+        ]
+    )
+    cells = np.flatnonzero(np.arange(width + 1) < design.categories[:, None])
+    weighted = np.zeros((len(cuts) * (width + 1),) * 2)
+    weighted[np.ix_(cells, cells)] = pair_counts(design)
+    weighted = weighted.reshape(len(cuts), width + 1, len(cuts), width + 1)
 
-            cell, da, db = pair_influences(rho, a, b, tables)
-            for k in range(0, len(pairs), 64):
-                part = slice(k, k + 64)
-                yield pairs[part], rho[part], cell[part], da[part], db[part]
+    tables = weighted[left, :, right]
+    pairs = np.flatnonzero(tables.any(axis=(1, 2)))
+    tables, a, b = tables[pairs], cuts[left[pairs]], cuts[right[pairs]]
+    rho = _fit_batch(tables, a, b)
+
+    if not np.isfinite(rho).all():
+        invalid = [
+            (design.year, design.items[left[k]], design.items[right[k]])
+            for k in pairs[~np.isfinite(rho)][:5]
+        ]
+        raise ValueError(f"Unidentified Correlations: {invalid}")
+
+    return pairs, rho, *pair_influences(rho, a, b, tables)

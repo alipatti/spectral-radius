@@ -32,6 +32,8 @@ def configure_cache() -> None:
 # use one compiled shape for the short item margins common in survey panels
 MIN_CUTS = 6
 MIN_YEARS = 32
+# evaluate pairs in one batch shape: fewer traces and compiles beat tighter tails
+BATCH = 512
 
 
 def pad_to(x: np.ndarray, shape: tuple[int, ...], fill: float = 0) -> np.ndarray:
@@ -351,20 +353,17 @@ def _blocks(
 ) -> Iterator[tuple[int, tuple[np.ndarray, ...]]]:
     n, left, right = counts.shape
     dims = max(MIN_CUTS + 1, left), max(MIN_CUTS + 1, right)
-    start = 0
-    while start < n:
-        batch = 512 if n - start >= 512 and max(dims) <= 16 else 16
-        stop = min(start + batch, n)
+    for start in range(0, n, BATCH):
+        stop = min(start + BATCH, n)
         yield (
             stop - start,
             (
-                pad_to(r[start:stop], (batch,)),
-                pad_to(a[start:stop], (batch, dims[0] - 1), np.inf),
-                pad_to(b[start:stop], (batch, dims[1] - 1), np.inf),
-                pad_to(counts[start:stop], (batch, *dims)),
+                pad_to(r[start:stop], (BATCH,)),
+                pad_to(a[start:stop], (BATCH, dims[0] - 1), np.inf),
+                pad_to(b[start:stop], (BATCH, dims[1] - 1), np.inf),
+                pad_to(counts[start:stop], (BATCH, *dims)),
             ),
         )
-        start = stop
 
 
 def pair_likelihood(
