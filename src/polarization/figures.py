@@ -44,14 +44,10 @@ def _baseline(data: pl.DataFrame) -> pl.DataFrame:
     return data.filter(pl.col("label") == _specs(data)[0])
 
 
-# todo: upstream the strip styling to ap.plot.theme_ali
 THEME = ap.plot.theme_ali() + pn.theme(
     axis_title=pn.element_blank(),
     legend_title=pn.element_blank(),
     legend_position="bottom",
-    strip_text=pn.element_text(fontfeatures=["smcp"]),
-    strip_text_x=pn.element_text(margin={"t": 0, "b": 8, "unit": "pt"}),
-    panel_spacing_y=0.04,
 )
 
 
