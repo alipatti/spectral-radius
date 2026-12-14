@@ -5,7 +5,8 @@ import polars as pl
 from scipy.sparse import block_diag, coo_array, csr_array
 
 from polarization.data.survey import Survey
-from polarization.estimators.thresholds import ThresholdFit, _probabilities
+from polarization.estimators.measurement import MIN_CUTS, item_derivatives
+from polarization.estimators.thresholds import ThresholdFit
 
 
 @dataclass(frozen=True)
@@ -14,27 +15,6 @@ class SamplingCovariance:
 
     index: pl.DataFrame
     covariance: np.ndarray
-
-
-def _cell_derivatives(
-    a: np.ndarray, s: float, counts: np.ndarray
-) -> tuple[np.ndarray, np.ndarray]:
-    # work in natural cut, location, and log-variance coordinates
-    cuts = len(a)
-    precision = np.exp(-s / 2)
-    da = np.column_stack((precision * np.eye(cuts), np.full(cuts, -precision), -a / 2))
-    density = np.exp(-a * a / 2) / np.sqrt(2 * np.pi)
-    p = _probabilities(a[None, :])[0]
-    dp = np.diff(np.pad(density[:, None] * da, ((1, 1), (0, 0))), axis=0)
-    scores = dp / p[:, None]
-    h = scores.T @ (counts[:, None] * scores)
-    curvature = -np.diff(counts / p) * density
-    h += da.T @ ((curvature * a)[:, None] * da)
-    cross = curvature @ da[:, :-1] / 2
-    h[-1, :-1] += cross
-    h[:-1, -1] += cross
-    h[-1, -1] -= curvature @ (a / 4)
-    return scores, h
 
 
 type _Counts = dict[tuple[int, str, int], float]
@@ -228,17 +208,23 @@ def _item_influences(
         return {}, missing
 
     cuts_n = len(distinct)
+    padded = np.pad(distinct, (0, max(0, MIN_CUTS - cuts_n)), constant_values=np.inf)
+    active = np.r_[:cuts_n, len(padded), len(padded) + 1]
     size = cuts_n + 2 * len(slots)
     hessian = np.zeros((size, size))
     rows = []
 
     for t, i in enumerate(valid):
         year = years[i]
-        a = (distinct - group["mu"][i]) * np.exp(-group["s"][i] / 2)
+        theta = np.r_[padded, group["mu"][i], group["s"][i]]
         n = [counts[year, item, k] for k in range(1, len(tau) + 2)]
-        local, h = _cell_derivatives(
-            a, group["s"][i], np.bincount(category, weights=n, minlength=cuts_n + 1)
+        local, h = map(
+            np.asarray,
+            item_derivatives(
+                theta, np.bincount(category, weights=n, minlength=len(padded) + 1)
+            ),
         )
+        local, h = local[:, active], h[np.ix_(active, active)]
         cols = list(range(cuts_n))
 
         if t:

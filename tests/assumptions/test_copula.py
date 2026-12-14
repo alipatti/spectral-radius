@@ -3,30 +3,29 @@
 from collections.abc import Callable
 from itertools import combinations
 
+import jax
+import jax.numpy as jnp
 import numpy as np
 import polars as pl
 import pytest
+from jax import Array
 from scipy.special import ndtr, ndtri, rel_entr, stdtrit
 from scipy.stats import binom, chi2, kstest
 
 from polarization.data.simulated import SimulationConfig, simulate
 from polarization.data.survey import Survey
-from polarization.estimators.correlations import _Rectangles
+from polarization.estimators.measurement import pair_logp
 from polarization.estimators.sampling import cluster_membership, stratified_totals
 
 pytestmark = pytest.mark.assumptions
 
 
-def _probabilities(a: np.ndarray, b: np.ndarray, rho: float) -> np.ndarray:
-    return _Rectangles(a[None, :], b[None, :]).evaluate(np.array([rho]))[0]
+@jax.jit
+def _probabilities(a: Array, b: Array, rho: Array) -> Array:
+    return jnp.exp(pair_logp(rho[None], a[None], b[None])[0])
 
 
-def _cut_derivatives(a: np.ndarray, b: np.ndarray, rho: float) -> np.ndarray:
-    # moving a cut transfers conditional normal mass between its adjacent rows
-    z = (np.r_[-np.inf, b, np.inf] - rho * a[:, None]) / np.sqrt(1 - rho**2)
-    mass = np.diff(ndtr(z)) * np.exp(-(a[:, None] ** 2) / 2) / np.sqrt(2 * np.pi)
-    edge = np.eye(len(a) + 1)
-    return (edge[:, :-1] - edge[:, 1:])[:, None, :] * mass.T
+_jacobian = jax.jit(jax.jacfwd(_probabilities, argnums=(0, 1, 2)))
 
 
 def _fit(observed: np.ndarray) -> np.ndarray:
@@ -39,22 +38,10 @@ def _fit(observed: np.ndarray) -> np.ndarray:
     def unpack(point: np.ndarray) -> tuple[np.ndarray, np.ndarray, float]:
         return point[:na], point[na : na + nb], float(point[-1])
 
-    p = _probabilities(*unpack(theta))
+    p = np.asarray(_probabilities(*unpack(theta)))
     for _ in range(60):
         a, b, rho = unpack(theta)
-        variance = 1 - rho**2
-        # plackett's identity: differentiate corner cdfs with respect to rho
-        density = np.exp(
-            -(a[:, None] ** 2 - 2 * rho * a[:, None] * b + b**2) / (2 * variance)
-        ) / (2 * np.pi * np.sqrt(variance))
-        slope = np.diff(np.diff(np.pad(density, 1), axis=0), axis=1)
-        jac = np.dstack(
-            (
-                _cut_derivatives(a, b, rho),
-                _cut_derivatives(b, a, rho).transpose(1, 0, 2),
-                slope,
-            )
-        )
+        jac = np.dstack(_jacobian(a, b, rho))
         positive = p > 0
         root = np.sqrt(p[positive])
         direction = np.linalg.lstsq(
@@ -70,7 +57,7 @@ def _fit(observed: np.ndarray) -> np.ndarray:
             trial = theta + direction
             a, b, rho = unpack(trial)
             if abs(rho) < 1 and (np.diff(a) > 0).all() and (np.diff(b) > 0).all():
-                candidate = _probabilities(a, b, rho)
+                candidate = np.asarray(_probabilities(a, b, rho))
                 if rel_entr(observed, candidate).sum() <= loss + 1e-15:
                     theta, p = trial, candidate
                     break

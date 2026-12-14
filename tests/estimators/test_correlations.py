@@ -1,3 +1,4 @@
+import jax
 import numpy as np
 import polars as pl
 import pytest
@@ -10,21 +11,26 @@ from polarization.data.margins import pairwise_margins
 from polarization.data.simulated import Truth
 from polarization.data.survey import Survey
 from polarization.estimators.correlations import (
-    _cell_influences,
     _fit_batch,
-    _Rectangles,
     correlation_array,
     fit_correlations,
 )
 from polarization.estimators.first_stage import FirstStage
+from polarization.estimators.measurement import pair_influences, pair_logp
 from polarization.estimators.thresholds import ThresholdFit
+
+_logp = jax.jit(pair_logp)
+
+
+def _masses(a: np.ndarray, b: np.ndarray, rho: np.ndarray) -> np.ndarray:
+    return np.exp(_logp(rho, a, b))
 
 
 @pytest.mark.parametrize("rho", [-0.999, -0.98, -0.45, 0.0, 0.37, 0.97, 0.999])
 def test_rectangle_probabilities(rho: float) -> None:
     """Match SciPy Rectangle Probabilities Across Finite and Infinite Edges."""
     a, b = np.array([-0.8, 0.4]), np.array([-0.7999, 0.1, 0.8])
-    p = _Rectangles(a[None, :], b[None, :]).evaluate(np.array([rho]))
+    p = _masses(a[None, :], b[None, :], np.array([rho]))
     x, y = np.r_[-np.inf, a, np.inf], np.r_[-np.inf, b, np.inf]
     lower = np.stack(np.meshgrid(x[:-1], y[:-1], indexing="ij"), axis=-1)
     upper = np.stack(np.meshgrid(x[1:], y[1:], indexing="ij"), axis=-1)
@@ -63,11 +69,14 @@ def test_missing_pair(simulated_survey: Survey, first_stage: FirstStage) -> None
     assert np.isnan(correlation_array(frame, ["c", "a"])[1, 0, 1])
 
 
-def test_discordant_tail_mass() -> None:
-    """Resolve a Discordant Cell Far Below Machine Epsilon."""
-    rectangles = _Rectangles(np.array([[2.0]]), np.array([[-2.0]]))
-    mass = rectangles.evaluate(np.array([0.95]))
-    assert mass[0, 1, 0] == pytest.approx(5.64e-39, rel=0.001, abs=0)
+@pytest.mark.parametrize(
+    ("rho", "expected"), [(0.95, -88.0701939021), (0.9999, -40017.38626808)]
+)
+def test_discordant_tail_mass(rho: float, expected: float) -> None:
+    """Resolve Discordant Log Masses Even When the Probability Underflows."""
+    cut = np.array([[2.0]])
+    actual = _logp(np.array([rho]), cut, -cut)
+    assert float(actual[0, 1, 0]) == pytest.approx(expected, abs=2e-7, rel=0)
 
 
 @pytest.mark.parametrize(
@@ -155,7 +164,10 @@ def test_binary_cell_influences() -> None:
         1 - rho[0] ** 2
     ) ** 2
     cut = np.zeros((1, 1))
-    assert np.allclose(_cell_influences(counts, cut, cut, rho)[0], score / information)
+    assert np.allclose(
+        pair_influences(rho, cut, cut, counts)[0],
+        score / information,
+    )
 
 
 def test_quadrature_switch_influences() -> None:
@@ -167,7 +179,7 @@ def test_quadrature_switch_influences() -> None:
     expected = [[9.83900935e-6, -8.16001001e-3], [-3.48358905e-5, 1.72302415e-5]]
     assert rho[0] == pytest.approx(0.97999866, abs=1e-7)
     np.testing.assert_allclose(
-        _cell_influences(counts, a, b, rho)[0], expected, rtol=1e-5
+        pair_influences(rho, a, b, counts)[0], expected, rtol=1e-5
     )
 
 
@@ -175,6 +187,6 @@ def test_underflow_cell_influence() -> None:
     """Recover a Score Contribution When the Occupied Cell Mass Underflows."""
     counts = np.array([[[0.0, 0.0], [1.0, 0.0]]])
     cut = np.array([[2.0]])
-    influence = _cell_influences(counts, cut, -cut, np.array([0.995]))
+    influence = pair_influences(np.array([0.995]), cut, -cut, counts)
     # conditional-normal integration scaled by the finite corner density
     assert influence[0, 1, 0] == pytest.approx(-0.00250077810528, rel=1e-7)

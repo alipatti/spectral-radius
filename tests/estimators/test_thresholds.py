@@ -1,17 +1,27 @@
+import jax
 import numpy as np
 import pytest
 from scipy.optimize import approx_fprime
-from scipy.special import ndtr
+from scipy.special import log_ndtr, ndtr
 
 from polarization.data.margins import univariate_margins
 from polarization.data.simulated import Truth
 from polarization.data.survey import Survey
 from polarization.estimators.first_stage import FirstStage
+from polarization.estimators.measurement import item_logp, item_objective
 from polarization.estimators.thresholds import (
     ThresholdFit,
     _fit_item,
-    _objective,
 )
+
+
+def test_upper_tail_log_mass() -> None:
+    """Preserve the Log Mass Between Two Underflowing Normal Tails."""
+    cuts = np.array([40.0, 40.2])
+    left, right = log_ndtr(-cuts)
+    expected = left + np.log1p(-np.exp(right - left))
+    logp = np.asarray(jax.jit(item_logp)(cuts))
+    assert logp[1] == pytest.approx(expected, rel=1e-12)
 
 
 def test_gradient() -> None:
@@ -20,8 +30,10 @@ def test_gradient() -> None:
     counts = np.array(
         [[12.0, 19.0, 31.0, 17.0], [0.0, 21.5, 28.0, 32.0], [9.0, 23.0, 29.0, 12.0]]
     )
-    _, grad = _objective(theta, counts)
-    numeric = approx_fprime(theta, lambda x: _objective(x, counts)[0], 1e-7)
+    _, grad = item_objective(theta, counts, counts.shape[1] - 1)
+    numeric = approx_fprime(
+        theta, lambda x: item_objective(x, counts, counts.shape[1] - 1)[0], 1e-7
+    )
     assert np.allclose(grad, numeric, atol=2e-5)
 
 

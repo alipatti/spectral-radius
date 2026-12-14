@@ -14,8 +14,8 @@ from polarization.data.simulated import (
 from polarization.data.survey import Survey
 from polarization.estimators.correlations import fit_correlations
 from polarization.estimators.first_stage import FirstStage, fit_first_stage
+from polarization.estimators.measurement import item_derivatives
 from polarization.estimators.sampling import (
-    _cell_derivatives,
     cluster_membership,
     correlation_influences,
     stratified_totals,
@@ -142,8 +142,7 @@ def test_scale_sandwich_observed_information() -> None:
             for a in directions
         ]
     )
-    standardized = (theta[:-2] - theta[-2]) * np.exp(-theta[-1] / 2)
-    _, information = _cell_derivatives(standardized, theta[-1], counts)
+    _, information = item_derivatives(theta, counts)
     np.testing.assert_allclose(information, expected, atol=2e-6)
 
 

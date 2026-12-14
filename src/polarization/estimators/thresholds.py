@@ -3,10 +3,18 @@ from dataclasses import dataclass
 import numpy as np
 import polars as pl
 from scipy.optimize import minimize
-from scipy.special import ndtr, ndtri, xlogy
+from scipy.special import ndtri, xlogy
 
 from polarization.data.margins import univariate_margins
 from polarization.data.survey import Survey
+from polarization.estimators.measurement import (
+    MIN_CUTS,
+    MIN_YEARS,
+    item_objective,
+    log_margins,
+    pad_to,
+    unpack,
+)
 
 
 @dataclass(frozen=True)
@@ -18,39 +26,6 @@ class ThresholdFit:
     tau: pl.DataFrame
     scales: pl.DataFrame
     invariance: pl.DataFrame
-
-
-def _probabilities(a: np.ndarray) -> np.ndarray:
-    # subtract survival probabilities in the upper tail
-    middle = np.where(
-        a[:, :-1] > 0,
-        ndtr(-a[:, :-1]) - ndtr(-a[:, 1:]),
-        np.diff(ndtr(a), axis=1),
-    )
-    return np.column_stack((ndtr(a[:, 0]), middle, ndtr(-a[:, -1])))
-
-
-def _unpack(theta: np.ndarray, cuts: int) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
-    tau = theta[0] + np.r_[0, np.exp(theta[1:cuts]).cumsum()]
-    mu, s = theta[cuts:].reshape(-1, 2).T
-    return tau, np.r_[0, mu], np.r_[0, s]
-
-
-def _objective(theta: np.ndarray, counts: np.ndarray) -> tuple[float, np.ndarray]:
-    cuts = counts.shape[1] - 1
-    tau, mu, s = _unpack(theta, cuts)
-    precision = np.exp(-s[:, None] / 2)
-    a = (tau - mu[:, None]) * precision
-    p = _probabilities(a).clip(min=1e-300)
-    density = np.exp(-0.5 * a**2) / np.sqrt(2 * np.pi)
-    da = np.diff(counts / p, axis=1) * density
-    dtau = (da * precision).sum(axis=0)[::-1].cumsum()[::-1]
-    dtau[1:] *= np.diff(tau)
-    dmu = -(da * precision).sum(axis=1)
-    ds = -0.5 * (da * a).sum(axis=1)
-    return -float((counts * np.log(p)).sum()), np.r_[
-        dtau, np.column_stack((dmu[1:], ds[1:])).ravel()
-    ]
 
 
 def _empirical(counts: np.ndarray) -> np.ndarray:
@@ -76,15 +51,20 @@ def _regular_fit(counts: np.ndarray) -> tuple[np.ndarray, np.ndarray, np.ndarray
     tau = initial[0]
     sigma = np.ptp(tau) / np.ptp(initial, axis=1)
     mu = tau.mean() - sigma * initial.mean(axis=1)
+    years = len(counts)
+    extra = max(0, MIN_CUTS - cuts)
+    padding = max(0, MIN_YEARS - years)
     start = np.r_[
         tau[0],
         np.log(np.diff(tau)),
+        np.zeros(extra),
         np.column_stack((mu[1:], 2 * np.log(sigma[1:]))).ravel(),
+        np.zeros(2 * padding),
     ]
     result = minimize(
-        _objective,
+        item_objective,
         start,
-        args=(counts / counts.sum(),),
+        args=(np.pad(counts / counts.sum(), ((0, padding), (0, extra))), cuts),
         jac=True,
         method="L-BFGS-B",
         options={"ftol": 1e-14, "gtol": 1e-9, "maxiter": 3000, "maxls": 50},
@@ -93,7 +73,8 @@ def _regular_fit(counts: np.ndarray) -> tuple[np.ndarray, np.ndarray, np.ndarray
     if not result.success:
         raise RuntimeError(f"Invariance Fit Failed: {result.message}")
 
-    tau, mu, s = _unpack(result.x, cuts)
+    tau, mu, s = map(np.asarray, unpack(result.x, cuts + extra))
+    tau, mu, s = tau[:cuts], mu[:years], s[:years]
     return (tau - mu[:, None]) * np.exp(-s[:, None] / 2), mu, s
 
 
@@ -170,7 +151,10 @@ def fit_thresholds(survey: Survey) -> ThresholdFit:
             mask = counts.sum(axis=1) > 0
             n = counts[mask]
             sat = xlogy(n, n / n.sum(axis=1, keepdims=True)).sum()
-            restricted = xlogy(n, _probabilities(a[mask])).sum()
+            shape = max(MIN_YEARS, len(n)), max(MIN_CUTS, categories - 1)
+            padded = pad_to(a[mask], shape, np.inf)
+            logp = np.asarray(log_margins(padded, 0.0, 0.0))[: len(n), :categories]
+            restricted = (n * np.where(n > 0, logp, 0)).sum()
             diagnostics.append((item, max(0.0, 2 * (sat - restricted)), df))
 
     key = {"year": pl.Int64, "item": pl.String}
