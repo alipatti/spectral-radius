@@ -8,6 +8,7 @@ from scipy.special import log_ndtr
 from polarization.data.simulated import Truth
 from polarization.estimators.first_stage import FirstStage
 from polarization.estimators.measurement import (
+    inverse_margin,
     item_derivatives,
     item_logp,
     item_objective,
@@ -83,6 +84,15 @@ def test_empty_category() -> None:
     mu, s = fit.anchored_parameters().T
     assert np.all(np.diff(a, axis=1) > 0)
     assert np.allclose(a, (a[0] - mu[:, None]) * np.exp(-s[:, None] / 2))
+
+
+def test_free_item() -> None:
+    """Fit Free Cuts Each Year and Leave Post-Base Scales Unidentified."""
+    counts = np.array([[15.0, 18.0, 12.0, 10.0], [21.0, 5.0, 14.0, 13.0]])
+    fit = _fit_item(counts, np.arange(len(counts)), free=True)
+    _, s = fit.anchored_parameters().T
+    assert np.allclose(fit.a, inverse_margin(counts))
+    assert np.isnan(s[1])
 
 
 def test_boundary_year() -> None:

@@ -1,3 +1,4 @@
+from collections.abc import Collection
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 
@@ -26,8 +27,11 @@ class FirstStage:
     scales: ScaleObservations
 
 
-def fit_first_stage(survey: Survey) -> FirstStage:
-    """Fit Balanced Item and Pair Margins and the Joint Scale Sandwich."""
+def fit_first_stage(survey: Survey, free_items: Collection[str] = ()) -> FirstStage:
+    """Fit Balanced Item and Pair Margins and the Joint Scale Sandwich.
+
+    Items in `free_items` keep year-specific cuts and leave their scale to the walk.
+    """
     designs = prepare_years(survey)
     items = tuple(survey.items["item"].unique().sort())
     missing = [
@@ -38,7 +42,10 @@ def fit_first_stage(survey: Survey) -> FirstStage:
     if missing:
         raise ValueError(f"{len(missing)} Missing Item-Year Keys: {missing[:5]}")
 
-    thresholds = fit_thresholds(designs)
+    if unknown := sorted(set(free_items).difference(items)):
+        raise ValueError(f"Free Items Not in Survey: {unknown}")
+
+    thresholds = fit_thresholds(designs, free_items)
     rows = cluster_rows(designs)
     scales, cuts = sampling_covariance(thresholds, designs, rows)
     with ThreadPoolExecutor(max_workers=4) as pool:

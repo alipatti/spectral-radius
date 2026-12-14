@@ -1,3 +1,4 @@
+from collections.abc import Collection
 from dataclasses import dataclass
 
 import numpy as np
@@ -81,8 +82,9 @@ class ItemFit:
         return cuts, scales
 
 
-def _fit_item(counts: np.ndarray, years: np.ndarray) -> ItemFit:
-    regular = np.arange(len(counts))
+def _fit_item(counts: np.ndarray, years: np.ndarray, *, free: bool = False) -> ItemFit:
+    """Fit Invariant Cuts, or Free Cuts Without a Scale When `free` Is Set."""
+    regular = np.arange(0 if free else len(counts))
     categories = np.arange(counts.shape[1])
     a = inverse_margin(counts)
     location = log_scale = np.empty(0)
@@ -114,8 +116,15 @@ def _fit_item(counts: np.ndarray, years: np.ndarray) -> ItemFit:
     return ItemFit(years, counts, categories, regular, a, location, log_scale)
 
 
-def fit_thresholds(years: tuple[SurveyYear, ...]) -> dict[str, ItemFit]:
-    """Fit Invariant Margins Using Available Responses in Each Fielded Year."""
+def fit_thresholds(
+    years: tuple[SurveyYear, ...],
+    free_items: Collection[str] = (),
+) -> dict[str, ItemFit]:
+    """Fit Invariant Margins Using Available Responses in Each Fielded Year.
+
+    Items in `free_items` get year-specific cuts and no identified scale, as if
+    binary, so they inform the correlations but not the scale walk.
+    """
     configure_cache()
     cells = {}
     for design in years:
@@ -125,6 +134,10 @@ def fit_thresholds(years: tuple[SurveyYear, ...]) -> dict[str, ItemFit]:
                 design.offsets[j] : design.offsets[j + 1]
             ]
     return {
-        item: _fit_item(np.stack(list(margins.values())), np.array(list(margins)))
+        item: _fit_item(
+            np.stack(list(margins.values())),
+            np.array(list(margins)),
+            free=item in free_items,
+        )
         for item, margins in sorted(cells.items())
     }
