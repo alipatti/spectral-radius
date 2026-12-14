@@ -6,7 +6,7 @@ from polarization.data.fielding import fielded_items
 from polarization.data.survey import Survey
 
 from .download import CDF, cached_ddi, cached_subset
-from .items import CURATION, FRESH, MODERN, item_metadata
+from .items import CURATION, FRESH, HISTORICAL, MODERN, item_metadata
 
 
 def _tag(name: str, value: pl.Expr) -> pl.Expr:
@@ -28,6 +28,55 @@ def _modern_design(year: int, data: pl.DataFrame) -> pl.DataFrame:
         psu=pl.col(psu).cast(pl.String),
         form=pl.concat_str(tags, separator="|", ignore_nulls=True),
     )
+
+
+def _historical_design(
+    year: int, data: pl.DataFrame, people: pl.DataFrame
+) -> pl.DataFrame:
+    """Match the Study's Public Variance Units to Fresh Cumulative Cases."""
+    columns = HISTORICAL[year][1]
+    case = pl.col(columns[0])
+
+    if year in (1996, 2004):
+        # the final digit of the sampling error code identifies the half-sample.
+        code = pl.col(columns[1])
+        stratum, psu = code // 10, code % 10
+    elif year == 2012:
+        # the web sample is unclustered within stratum 10 (anes 2012 guide, section 7).
+        stratum = pl.col("STRATA_FULL")
+        psu = pl.when(pl.col("MODE") == 2).then(case).otherwise(pl.col("SAMPLE_FTFPSU"))
+    else:
+        stratum, psu = pl.col(columns[1]), pl.col(columns[2])
+
+    on = ["respondent_id"]
+
+    if year == 2016:
+        # the cdf renumbers each mode in westat id order after the 2018 deletion.
+        # independently verify each link with the cdf's three-decimal weight.
+        data = data.filter(case != 302252)
+        web = case >= 400000
+        case = case.rank("dense").over(web).cast(pl.Int64) + web.cast(pl.Int64) * 2000
+        data = data.with_columns(
+            weight_code=(pl.col("v160101") * 10000).round().cast(pl.Int64) // 10
+        )
+        people = people.with_columns(
+            weight_code=(pl.col("weight") * 1000).round().cast(pl.Int64)
+        )
+        on.append("weight_code")
+
+    design = data.select(
+        case.alias("respondent_id"),
+        *on[1:],
+        stratum=pl.when(stratum > 0).then(stratum.cast(pl.String)),
+        psu=pl.when(psu > 0).then(psu.cast(pl.String)),
+    )
+    joined = people.join(design, on=on, how="left", validate="1:1")
+
+    # sda suppresses the 2008 strata but releases a scrambled identifier for each psu.
+    if joined["psu"].null_count() or (year != 2008 and joined["stratum"].null_count()):
+        raise ValueError(f"Incomplete ANES Design Match for {year}")
+
+    return joined.select("year", "respondent_id", "weight", "stratum", "psu", "form")
 
 
 def _response(name: str, codes: list[int]) -> pl.Expr:
@@ -61,8 +110,6 @@ def recode_anes(
     historical = raw.filter((pl.col("year") < 2020) & (pl.col("VCF0016") == 0)).select(
         *keys,
         weight=pl.col("VCF0009z").cast(pl.Float64),
-        stratum=pl.lit(None, pl.String),
-        psu=pl.lit(None, pl.String),
         form=pl.concat_str(
             _tag("mode", pl.col("VCF0017")),
             _tag(
@@ -73,9 +120,21 @@ def recode_anes(
         ).replace("", None),
     )
     years = set(raw["year"])
-    designs = [_modern_design(y, modern[y]) for y in MODERN if y in years]
+    unavailable = historical.filter(~pl.col("year").is_in(HISTORICAL.keys())).select(
+        *keys,
+        "weight",
+        stratum=pl.lit(None, pl.String),
+        psu=pl.lit(None, pl.String),
+        form="form",
+    )
+    designs = [
+        _historical_design(y, modern[y], historical.filter(year=y))
+        for y in HISTORICAL
+        if y in years
+    ]
+    designs.extend(_modern_design(y, modern[y]) for y in MODERN if y in years)
     respondents = (
-        pl.concat([historical, *designs])
+        pl.concat([unavailable, *designs])
         .filter(pl.col("weight") > 0)
         .join(
             raw.select(keys),
@@ -101,6 +160,9 @@ def load_anes(cache_dir: Path = Path("data/anes")) -> Survey:
     """Load the ANES Cumulative Cross-Sections Through 2024."""
     return recode_anes(
         cached_subset(cache_dir, CDF),
-        {y: cached_subset(cache_dir, study) for y, (study, _) in MODERN.items()},
+        {
+            y: cached_subset(cache_dir, study)
+            for y, (study, _) in (HISTORICAL | MODERN).items()
+        },
         item_metadata(cached_ddi(cache_dir)),
     )

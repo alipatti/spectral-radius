@@ -93,3 +93,28 @@ def test_cached_release(anes_panel: Survey) -> None:
     assert anes_panel.respondents.filter(year=2020).height == 5441
     assert anes_panel.respondents.filter(year=2024).height == 3350
     assert anes_panel.items["item"].n_unique() == 24
+
+
+@pytest.mark.slow
+@pytest.mark.parametrize(
+    ("year", "cases", "strata", "units"),
+    [
+        (1996, 398, 30, 60),
+        (2000, 1807, 66, 132),
+        (2004, 1212, 26, 52),
+        (2008, 2322, 0, 94),
+        (2012, 5914, 10, 3984),
+        (2016, 4270, 132, 265),
+    ],
+)
+def test_historical_variance_units(
+    anes_cross_sections: Survey, year: int, cases: int, strata: int, units: int
+) -> None:
+    """Recover Each Retained Case and Its Documented Variance Unit."""
+    people = anes_cross_sections.respondents.filter(year=year)
+    assert people.select(
+        pl.col("respondent_id").n_unique(),
+        pl.col("stratum").drop_nulls().n_unique(),
+        pl.struct("stratum", "psu").n_unique().alias("units"),
+        pl.col("psu").null_count(),
+    ).row(0) == (cases, strata, units, 0)

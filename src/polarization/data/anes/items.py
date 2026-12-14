@@ -6,6 +6,14 @@ from xml.etree import ElementTree
 import polars as pl
 
 DESIGN = ("VCF0004", "VCF0006", "VCF0012", "VCF0016", "VCF0009z", "VCF0017")
+HISTORICAL: dict[int, tuple[str, tuple[str, ...]]] = {
+    1996: ("nes1996", ("v960001", "v960122")),
+    2000: ("nes2000", ("v1", "v97a", "v97b")),
+    2004: ("nes2004", ("v1", "v103")),
+    2008: ("nes2008", ("v080001", "v081206", "v081205")),
+    2012: ("nes2012", ("CASEID", "MODE", "STRATA_FULL", "SAMPLE_FTFPSU")),
+    2016: ("nes2016", ("v160001", "v160201", "v160202", "v160101")),
+}
 # each modern study supplies the first-interview sample, its pre-election weight,
 # matched variance unit and stratum, and actual interview mode(s).
 MODERN = {

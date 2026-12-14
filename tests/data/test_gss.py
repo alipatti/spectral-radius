@@ -11,7 +11,7 @@ import polars_readstat as prs
 import pytest
 
 from polarization.data.gss import load_gss, recode_gss
-from polarization.data.gss.download import REQUIRED_COLUMNS
+from polarization.data.gss.download import EXTRAS, REQUIRED_COLUMNS
 from polarization.data.gss.items import QUESTIONNAIRE, item_metadata
 from polarization.data.survey import Survey
 
@@ -107,7 +107,7 @@ def release(raw: pl.DataFrame, tmp_path_factory: pytest.TempPathFactory) -> byte
         form=pl.lit(2),
         **{
             name: pl.lit(None, pl.Int32)
-            for name in QUESTIONNAIRE
+            for name in (*QUESTIONNAIRE, *EXTRAS)
             if name not in raw.columns
         },
     )
@@ -145,6 +145,19 @@ def test_stale_columns(archive: bytes, tmp_path: Path) -> None:
     assert survey.responses.filter(item="courts").sort("year", "respondent_id")[
         "response"
     ].to_list() == [2, 3, 1]
+
+
+def test_raw_extras_stay_in_cache(archive: bytes, tmp_path: Path) -> None:
+    """Rebuild a Pre-Extras Cache and Keep Instrument Variants Out of the Survey."""
+    (tmp_path / "GSS_stata.zip").write_bytes(archive)
+    parquet = tmp_path / "gss7224_r3a_opinions.parquet"
+    pl.DataFrame(
+        schema={k: pl.Int32 for k in REQUIRED_COLUMNS if k not in EXTRAS}
+    ).write_parquet(parquet, metadata={"stata_release": sha256(archive).hexdigest()})
+    survey = load_gss(tmp_path)
+    assert set(EXTRAS) <= pl.read_parquet_schema(parquet).keys()
+    assert set(EXTRAS).isdisjoint(survey.items["item"])
+    assert set(EXTRAS).isdisjoint(survey.respondents.columns)
 
 
 def test_retry_corrupt_download(

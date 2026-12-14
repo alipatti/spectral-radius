@@ -9,14 +9,24 @@ from xml.etree import ElementTree
 import httpx
 import polars as pl
 
-from .items import CURATION, DESIGN, MODERN
+from .items import CURATION, DESIGN, HISTORICAL, MODERN
 
 URL = "https://sda.berkeley.edu/sdaweb/analysis/"
 CDF = "anes2024cumulative"
-COLUMNS = {CDF: (*DESIGN, *CURATION), **dict(MODERN.values())}
+COLUMNS = {
+    CDF: (*DESIGN, *CURATION),
+    **dict(HISTORICAL.values()),
+    **dict(MODERN.values()),
+}
 DIGESTS = {
     f"{CDF}.xml": "9150d22645983b95adedf993d499b216421288c781ec2f019a8190f290720d8c",
     f"{CDF}.csv": "3c9753ee5dda29eae829d5af9fd4c8864c3d50e90f2082c0584f0b9b02bfabae",
+    "nes1996.csv": "42cdd28df7ff8816eb00823406e1d828fc0a67e482aa57b3976cbeac763d147e",
+    "nes2000.csv": "867528ab54268e305402e34f66cb81d66bdbc7ab7402d61aa6f415aa10bf8181",
+    "nes2004.csv": "5626fa82aab31c3433b28fe5c4b5d67cbf3b988cc838d5ca263de23a1edb14fa",
+    "nes2008.csv": "aa10cc85a256e6e4149f45dbdfc26a1fbebb91eab69a89033f5661e376b8147e",
+    "nes2012.csv": "3e54ac2e2df7cebe522a813e3b8f5d8b55294ef6a33a2bff8d520a2beae7ae0d",
+    "nes2016.csv": "cef9810b8874c02567486abc6ae274b41f142116f04e325f8c28315de9797a0a",
     "nes2020full.csv": "6c982609d3adfbaeca80ab4e85520ccf200702ebd0ea89306fd41cf8fa0634d1",
     "anes2024full.csv": "4049460952bb24f18eb7c88af689471b588aa2986597effc4c151b15c000bf88",
 }
@@ -174,7 +184,7 @@ def cached_ddi(cache_dir: Path) -> bytes:
 def cached_subset(cache_dir: Path, study: str) -> pl.DataFrame:
     """Verify and Read the Selected Study Columns."""
     data = _cached(cache_dir, study)
-    weight = {"VCF0009z", "V200015a", "V240105a"}
+    weight = {"VCF0009z", "V200015a", "V240105a", "v160101"}
     return pl.read_csv(data, infer_schema=False).select(
         pl.col(col)
         .str.strip_chars()

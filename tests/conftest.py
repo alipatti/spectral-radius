@@ -46,14 +46,20 @@ def gss_panel() -> Survey:
 
 
 @pytest.fixture(scope="session")
-def anes_panel() -> Survey:
-    """Use the Cached ANES Cross-Sections From 2004 Onward."""
+def anes_cross_sections() -> Survey:
+    """Use the Cached ANES Cross-Sections With Their Survey Designs."""
     cache = Path("data/anes")
 
     if not all((cache / name).is_file() for name in DIGESTS):
         pytest.skip("ANES Subsets Are Not Cached")
 
-    return load_anes(cache).balanced(2004)
+    return load_anes(cache)
+
+
+@pytest.fixture(scope="session")
+def anes_panel(anes_cross_sections: Survey) -> Survey:
+    """Balance the ANES Cross-Sections From 2004 Onward."""
+    return anes_cross_sections.balanced(2004)
 
 
 @pytest.fixture(scope="session")
