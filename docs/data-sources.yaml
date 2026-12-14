@@ -1,0 +1,100 @@
+# one entry per data source. every field is typst markup.
+# group splits the table into panels, and notes feeds the notes list below it.
+
+- Group: In use
+  Source: GSS
+  Years: 1972--2024
+  Items: 64, 14 with 4+ categories
+  Panel: 2006--14
+  Download: Yes
+  Design: PSU and strata from 1975
+  Notes: >-
+    The core source, used by DiMaggio et al., DellaPosta, and Desmet and Wacziarg.
+    Split ballots since 1988 leave many pairs never asked together, and since the 2021 move to web the form design leaves the full covariance matrix unidentified.
+
+- Group: In use
+  Source: ANES
+  Years: 1948--2024
+  Items: 26, 17 with 4+ categories
+  Panel: Several
+  Download: Web form
+  Design: 2020 and 2024 only so far
+  Notes: >-
+    The main political survey, used by Abramowitz and Saunders, Baldassarri and Gelman, and Hill and Tausanovitch.
+    The cumulative file has no design variables, but each year's time-series file does, so the loader should pull those.
+    Mode changes in 2012 and 2020 coincide with the recent trend.
+
+- Group: US candidates
+  Source: Pew Values
+  Years: 1987--2012
+  Items: About 48, mostly 4-point
+  Panel: No
+  Download: Login
+  Design: None
+  Notes: The best fit for the model, but without design variables or a scripted download.
+
+- Group: US candidates
+  Source: US WVS
+  Years: 1982--2017, 7 waves
+  Items: About 200 per wave, fewer repeated
+  Panel: No
+  Download: Form
+  Design: Weights only
+  Notes: Needed to reproduce Desmet, Ortuño-Ortín, and Wacziarg. Web panels since 2011.
+
+- Group: US candidates
+  Source: CES
+  Years: 2006--2024
+  Items: Many, mostly binary
+  Panel: Small
+  Download: API
+  Design: None (opt-in)
+  Notes: >-
+    Huge samples give precise correlations and group splits in recent years, but binary items say little about scale, and team modules go to different respondents.
+
+- Group: US candidates
+  Source: Voteview
+  Years: 1789--present
+  Items: Binary roll calls
+  Panel: Members
+  Download: CSV
+  Design: Not a survey
+  Notes: >-
+    The elite comparison for Hill and Tausanovitch and McCarty, Poole, and Rosenthal.
+    It gives ideal points to compare trends with, not a covariance matrix.
+
+- Group: International candidates
+  Source: BSA
+  Years: 1983--present
+  Items: 11-item battery, 5-point
+  Panel: No
+  Download: Login
+  Design: PSU and strata to 2019
+  Notes: The British counterpart to the GSS and the best first international source. Rotating modules, and a move to web in 2020.
+
+- Group: International candidates
+  Source: ALLBUS
+  Years: 1980--present
+  Items: Many, 4- to 10-point, not every wave
+  Panel: No
+  Download: Login
+  Design: Restricted files
+  Notes: The German counterpart to the GSS, West Germany only before 1991. Web and mail with a three-way split since 2021.
+
+- Group: International candidates
+  Source: ESS
+  Years: 2002--present
+  Items: 21-item values battery, 6-point, plus more
+  Panel: No
+  Download: API
+  Design: PSU and strata
+  Notes: More than 30 countries on one questionnaire, but only about 20 years. Rotating modules, and self-completion in some countries since 2020.
+
+- Group: International candidates
+  Source: WVS/EVS
+  Years: 1981--2022
+  Items: About 90 repeated, 4- or 10-point
+  Panel: No
+  Download: Manual merge
+  Design: Weights only
+  Notes: Needed to reproduce Draca and Schwarz, but each country has few waves.
