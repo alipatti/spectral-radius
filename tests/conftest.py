@@ -5,7 +5,7 @@ import polars as pl
 import pytest
 
 from polarization.data.anes import load_anes
-from polarization.data.anes.download import COLUMNS
+from polarization.data.anes.download import DIGESTS
 from polarization.data.gss import load_gss
 from polarization.data.gss.download import REQUIRED_COLUMNS
 from polarization.data.simulated import SimulationConfig, simulate
@@ -50,7 +50,7 @@ def anes_panel() -> Survey:
     """Use the Cached ANES Cross-Sections From 2004 Onward."""
     cache = Path("data/anes")
 
-    if not all((cache / f"{study}.csv").is_file() for study in COLUMNS):
+    if not all((cache / name).is_file() for name in DIGESTS):
         pytest.skip("ANES Subsets Are Not Cached")
 
     return load_anes(cache).balanced(2004)

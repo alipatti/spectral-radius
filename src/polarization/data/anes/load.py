@@ -2,10 +2,11 @@ from pathlib import Path
 
 import polars as pl
 
+from polarization.data.fielding import fielded_items
 from polarization.data.survey import Survey
 
-from .download import CDF, cached_subset
-from .items import FRESH, ITEMS, MODERN, YEAR_CODES
+from .download import CDF, cached_ddi, cached_subset
+from .items import CURATION, FRESH, MODERN, item_metadata
 
 
 def _tag(name: str, value: pl.Expr) -> pl.Expr:
@@ -29,27 +30,35 @@ def _modern_design(year: int, data: pl.DataFrame) -> pl.DataFrame:
     )
 
 
-def _response(name: str) -> pl.Expr:
-    levels = range(1, len(ITEMS[name].codes) + 1)
+def _response(name: str, codes: list[int]) -> pl.Expr:
+    levels = range(1, len(codes) + 1)
 
-    def ordered(codes: tuple[int, ...]) -> pl.Expr:
+    def ordered(codes: list[int]) -> pl.Expr:
         return pl.col(name).replace_strict(
             codes, levels, default=None, return_dtype=pl.Int64
         )
 
-    value = ordered(ITEMS[name].codes)
+    value = ordered(codes)
 
-    for (item, year), codes in YEAR_CODES.items():
-        if item == name:
-            value = (
-                pl.when(pl.col("year") == year).then(ordered(codes)).otherwise(value)
-            )
+    for year, overrides in CURATION[name].get("year_codes", {}).items():
+        value = (
+            pl.when(pl.col("year") == int(year))
+            .then(ordered(overrides))
+            .otherwise(value)
+        )
 
     return value.alias(name)
 
 
-def recode_anes(raw: pl.DataFrame, modern: dict[int, pl.DataFrame]) -> Survey:
+def recode_anes(
+    raw: pl.DataFrame,
+    modern: dict[int, pl.DataFrame],
+    metadata: pl.DataFrame | None = None,
+) -> Survey:
     """Recode Cumulative Opinions and Select Fresh Cross-Sections."""
+    if metadata is None:
+        metadata = item_metadata(cached_ddi(Path("data/anes")))
+
     keys = ["year", "respondent_id"]
     raw = raw.rename({"VCF0004": "year", "VCF0006": "respondent_id"})
     historical = raw.filter((pl.col("year") < 2020) & (pl.col("VCF0016") == 0)).select(
@@ -79,29 +88,11 @@ def recode_anes(raw: pl.DataFrame, modern: dict[int, pl.DataFrame]) -> Survey:
         )
     )
     sample = raw.join(respondents.select(keys), on=keys, how="semi", validate="m:m")
-    names = [name for name in ITEMS if name in raw.columns]
-    rows = [
-        (y, name, len(i.codes), i.label, None, i.topic)
-        for name, i in ITEMS.items()
-        if name in names
-        for y in i.years
-        if y in years
-    ]
-    items = pl.DataFrame(
-        rows,
-        schema={
-            "year": pl.Int64,
-            "item": pl.String,
-            "n_categories": pl.Int64,
-            "label": pl.String,
-            "text": pl.String,
-            "topic": pl.String,
-        },
-        orient="row",
-    )
+    items = fielded_items(raw, metadata)
+    codes = metadata.filter(pl.col("item").is_in(raw.columns)).select("item", "codes")
     responses = (
         sample.lazy()
-        .select(*keys, *(_response(name) for name in names))
+        .select(*keys, *(_response(name, levels) for name, levels in codes.iter_rows()))
         .unpivot(index=keys, variable_name="item", value_name="response")
         .drop_nulls("response")
         .collect()
@@ -114,4 +105,5 @@ def load_anes(cache_dir: Path = Path("data/anes")) -> Survey:
     return recode_anes(
         cached_subset(cache_dir, CDF),
         {y: cached_subset(cache_dir, study) for y, (study, _) in MODERN.items()},
+        item_metadata(cached_ddi(cache_dir)),
     )

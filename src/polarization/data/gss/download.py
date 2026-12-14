@@ -1,3 +1,4 @@
+from hashlib import file_digest
 from pathlib import Path
 from shutil import copyfileobj
 from tempfile import TemporaryDirectory
@@ -7,7 +8,9 @@ import httpx
 import polars as pl
 import polars_readstat as prs
 
-from .items import CODES
+from .items import QUESTIONNAIRE
+
+DIGEST = "d4fd4e5057d53d6023e55d5114685430321c3ab00ef2bc11099c2358efc65dfe"
 
 URL = "https://gss.norc.org/content/dam/gss/get-the-data/documents/stata/GSS_stata.zip"
 DESIGN = (
@@ -21,7 +24,7 @@ DESIGN = (
     "ballot",
     "form",
 )
-REQUIRED_COLUMNS = (*DESIGN, *CODES)
+REQUIRED_COLUMNS = (*DESIGN, *QUESTIONNAIRE)
 
 
 def cached_columns(cache_dir: Path) -> Path:
@@ -30,6 +33,7 @@ def cached_columns(cache_dir: Path) -> Path:
 
     if (
         parquet.exists()
+        and pl.read_parquet_metadata(parquet).get("stata_release") == DIGEST
         and set(REQUIRED_COLUMNS) <= pl.read_parquet_schema(parquet).keys()
     ):
         return parquet
@@ -49,6 +53,10 @@ def cached_columns(cache_dir: Path) -> Path:
                     for chunk in r.iter_bytes(1024**2):
                         out.write(chunk)
 
+        with source.open("rb") as release:
+            if file_digest(release, "sha256").hexdigest() != DIGEST:
+                raise ValueError("Unexpected GSS Release Checksum")
+
         with ZipFile(source) as zipped:
             member = "GSS_stata/gss7224_r3a.dta"
             dta = work / Path(member).name
@@ -56,7 +64,13 @@ def cached_columns(cache_dir: Path) -> Path:
                 copyfileobj(src, dst)
 
         reader = prs.ScanReadstat(str(dta))
-        reader.df.select(*REQUIRED_COLUMNS).sink_parquet(work / parquet.name)
+        variables = reader.metadata_df.filter(
+            pl.col("name").is_in(QUESTIONNAIRE.keys())
+        ).select("name", "label", "value_label_codes")
+        reader.df.select(*REQUIRED_COLUMNS).sink_parquet(
+            work / parquet.name,
+            metadata={"stata_release": DIGEST, "variables": variables.write_json()},
+        )
 
         if source != archive:
             source.replace(archive)

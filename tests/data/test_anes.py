@@ -5,7 +5,7 @@ import pytest
 
 from polarization.data.anes import recode_anes
 from polarization.data.anes.download import cached_subset
-from polarization.data.anes.items import MODERN
+from polarization.data.anes.items import MODERN, item_metadata
 from polarization.data.survey import Survey
 
 
@@ -43,7 +43,15 @@ def modern() -> dict[int, pl.DataFrame]:
 
 @pytest.fixture(scope="module")
 def recoded(raw: pl.DataFrame, modern: dict[int, pl.DataFrame]) -> Survey:
-    return recode_anes(raw, modern)
+    ddi = b"""<dataDscr><var name="VCF0806"><labl>Insurance Scale</labl>
+    <catgry missing="N"><catValu>1</catValu></catgry>
+    <catgry missing="N"><catValu>7</catValu></catgry>
+    <catgry missing="N"><catValu>9</catValu><labl>9. DK; no opinion</labl></catgry>
+    </var><var name="VCF0878"><labl>Adoption</labl>
+    <catgry missing="N"><catValu>1</catValu></catgry>
+    <catgry missing="N"><catValu>5</catValu></catgry>
+    </var></dataDscr>"""
+    return recode_anes(raw, modern, item_metadata(ddi))
 
 
 def test_cross_sections(recoded: Survey) -> None:

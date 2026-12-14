@@ -1,16 +1,22 @@
+from io import StringIO
 from pathlib import Path
 
 import polars as pl
 
+from polarization.data.fielding import fielded_items
 from polarization.data.survey import Survey
 
 from .download import cached_columns
-from .items import CODES
+from .items import item_metadata
 
 
-def recode_gss(raw: pl.DataFrame) -> Survey:
+def recode_gss(raw: pl.DataFrame, metadata: pl.DataFrame | None = None) -> Survey:
     """Recode Raw GSS Columns Using the 1972–2024 Questionnaire."""
-    names = [name for name in CODES if name in raw.columns]
+    if metadata is None:
+        metadata = _metadata(cached_columns(Path("data/gss")))
+
+    codes = dict(metadata.select("item", "codes").iter_rows())
+    names = [name for name in codes if name in raw.columns]
     weights = [
         pl.when(pl.col(name).is_not_null().all().over("year")).then(pl.col(name))
         for name in ("wtssps", "wtssall", "wtssnr")
@@ -34,22 +40,7 @@ def recode_gss(raw: pl.DataFrame) -> Survey:
         psu=pl.col("vpsu").cast(pl.String),
         form=form,
     )
-    items = (
-        pl.read_ndjson(Path(__file__).with_name("questionnaire.jsonl"))
-        .filter(pl.col("item").is_in(names))
-        .explode("years", empty_as_null=False)
-        .filter(pl.col("years").is_in(raw["year"].unique().implode()))
-        .select(
-            year="years",
-            item="item",
-            n_categories=pl.col("item").replace_strict(
-                {name: len(CODES[name]) for name in names}, return_dtype=pl.Int64
-            ),
-            label="label",
-            text="text",
-            topic="topic",
-        )
-    )
+    items = fielded_items(raw, metadata)
     responses = (
         raw.lazy()
         .select(
@@ -57,8 +48,8 @@ def recode_gss(raw: pl.DataFrame) -> Survey:
             pl.col("id").cast(pl.Int64).alias("respondent_id"),
             *(
                 pl.col(name).replace_strict(
-                    CODES[name],
-                    range(1, len(CODES[name]) + 1),
+                    codes[name],
+                    range(1, len(codes[name]) + 1),
                     default=None,
                     return_dtype=pl.Int64,
                 )
@@ -74,6 +65,13 @@ def recode_gss(raw: pl.DataFrame) -> Survey:
     return Survey(respondents, items, responses)
 
 
+def _metadata(parquet: Path) -> pl.DataFrame:
+    return item_metadata(
+        pl.read_json(StringIO(pl.read_parquet_metadata(parquet)["variables"]))
+    )
+
+
 def load_gss(cache_dir: Path = Path("data/gss")) -> Survey:
     """Load the Cached GSS Cumulative Cross-Section."""
-    return recode_gss(pl.read_parquet(cached_columns(cache_dir)))
+    parquet = cached_columns(cache_dir)
+    return recode_gss(pl.read_parquet(parquet), _metadata(parquet))

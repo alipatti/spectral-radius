@@ -1,8 +1,9 @@
 from collections.abc import Generator
 from contextlib import contextmanager
+from hashlib import sha256
 from io import BytesIO
 from pathlib import Path
-from zipfile import BadZipFile, ZipFile
+from zipfile import ZipFile
 
 import httpx
 import polars as pl
@@ -11,7 +12,7 @@ import pytest
 
 from polarization.data.gss import load_gss, recode_gss
 from polarization.data.gss.download import REQUIRED_COLUMNS
-from polarization.data.gss.items import CODES
+from polarization.data.gss.items import QUESTIONNAIRE, item_metadata
 from polarization.data.survey import Survey
 
 
@@ -33,8 +34,30 @@ def raw() -> pl.DataFrame:
 
 
 @pytest.fixture(scope="module")
-def recoded(raw: pl.DataFrame) -> Survey:
-    return recode_gss(raw)
+def metadata() -> pl.DataFrame:
+    variables = pl.DataFrame(
+        {
+            "name": ["courts", "sexeduc", "homosex", "helpblk"],
+            "label": ["Courts", "Sex education", "Sex", "Aid"],
+            "value_label_codes": [
+                ["1", "2", "3"],
+                ["1", "2", "3"],
+                ["1", "5"],
+                ["1", "3", "5", "2147483630"],
+            ],
+        }
+    )
+    return item_metadata(variables)
+
+
+@pytest.fixture(scope="module")
+def recoded(raw: pl.DataFrame, metadata: pl.DataFrame) -> Survey:
+    return recode_gss(raw, metadata)
+
+
+def test_unlabeled_scale_points(metadata: pl.DataFrame) -> None:
+    """Keep Intermediate Scale Points and Drop Extended Missing Codes."""
+    assert metadata.filter(item="helpblk").select("codes").row(0)[0] == [1, 2, 3, 4, 5]
 
 
 def test_ordered_responses(recoded: Survey) -> None:
@@ -60,12 +83,13 @@ def test_weight_fallback(recoded: Survey) -> None:
     assert recoded.respondents["weight"].to_list() == [1.0, 2.0, 4.0]
 
 
-def test_instrument_versions(raw: pl.DataFrame) -> None:
+def test_instrument_versions(raw: pl.DataFrame, metadata: pl.DataFrame) -> None:
     """Distinguish Two Forms on One Ballot and Keep Known Components."""
     survey = recode_gss(
         raw.with_columns(
             ballot=pl.Series(["A", "A", None]), form=pl.Series(["X", "Y", "X"])
-        )
+        ),
+        metadata,
     )
     assert survey.respondents["form"].to_list() == [
         "ballot=A|form=X",
@@ -75,22 +99,36 @@ def test_instrument_versions(raw: pl.DataFrame) -> None:
 
 
 @pytest.fixture
-def archive(raw: pl.DataFrame, tmp_path: Path) -> bytes:
+def archive(
+    raw: pl.DataFrame, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> bytes:
     """Build a Small Stata Release With All Required Columns."""
     frame = raw.with_columns(
         wtssnr=pl.lit(1.0),
         ballot=pl.lit(1),
         form=pl.lit(2),
-        **{name: pl.lit(None, pl.Int32) for name in CODES if name not in raw.columns},
+        **{
+            name: pl.lit(None, pl.Int32)
+            for name in QUESTIONNAIRE
+            if name not in raw.columns
+        },
     )
     stata = tmp_path / "gss7224_r3a.dta"
-    prs.write_readstat(frame, stata)
+    prs.write_readstat(
+        frame,
+        stata,
+        value_labels={name: {1: "First", 5: "Last"} for name in QUESTIONNAIRE},
+    )
     buffer = BytesIO()
 
     with ZipFile(buffer, "w") as zipped:
         zipped.write(stata, "GSS_stata/gss7224_r3a.dta")
 
-    return buffer.getvalue()
+    data = buffer.getvalue()
+    monkeypatch.setattr(
+        "polarization.data.gss.download.DIGEST", sha256(data).hexdigest()
+    )
+    return data
 
 
 def test_stale_columns(archive: bytes, tmp_path: Path) -> None:
@@ -108,7 +146,7 @@ def test_stale_columns(archive: bytes, tmp_path: Path) -> None:
 def test_retry_corrupt_download(
     archive: bytes, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Retry When the Zip Directory Opens but Its Stata Member Fails Extraction."""
+    """Retry a Download That Fails Release Verification."""
     damaged = bytearray(archive)
     with ZipFile(BytesIO(archive)) as zipped:
         content = zipped.read("GSS_stata/gss7224_r3a.dta")
@@ -123,7 +161,7 @@ def test_retry_corrupt_download(
 
     monkeypatch.setattr(httpx, "stream", stream)
 
-    with pytest.raises(BadZipFile, match="CRC"):
+    with pytest.raises(ValueError, match="Checksum"):
         load_gss(tmp_path)
 
     assert not (tmp_path / "GSS_stata.zip").exists()

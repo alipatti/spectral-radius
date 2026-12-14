@@ -1,4 +1,4 @@
-"""Download Pinned CSV Subsets Through Berkeley SDA's Public Subset Form."""
+"""Download Pinned Data and DDI Metadata Through Berkeley SDA's Public Subset Form."""
 
 import re
 from hashlib import sha256
@@ -9,15 +9,16 @@ from xml.etree import ElementTree
 import httpx
 import polars as pl
 
-from .items import DESIGN, ITEMS, MODERN
+from .items import CURATION, DESIGN, MODERN
 
 URL = "https://sda.berkeley.edu/sdaweb/analysis/"
 CDF = "anes2024cumulative"
-COLUMNS = {CDF: (*DESIGN, *ITEMS), **dict(MODERN.values())}
+COLUMNS = {CDF: (*DESIGN, *CURATION), **dict(MODERN.values())}
 DIGESTS = {
-    CDF: "3c9753ee5dda29eae829d5af9fd4c8864c3d50e90f2082c0584f0b9b02bfabae",
-    "nes2020full": "6c982609d3adfbaeca80ab4e85520ccf200702ebd0ea89306fd41cf8fa0634d1",
-    "anes2024full": "4049460952bb24f18eb7c88af689471b588aa2986597effc4c151b15c000bf88",
+    f"{CDF}.xml": "9150d22645983b95adedf993d499b216421288c781ec2f019a8190f290720d8c",
+    f"{CDF}.csv": "3c9753ee5dda29eae829d5af9fd4c8864c3d50e90f2082c0584f0b9b02bfabae",
+    "nes2020full.csv": "6c982609d3adfbaeca80ab4e85520ccf200702ebd0ea89306fd41cf8fa0634d1",
+    "anes2024full.csv": "4049460952bb24f18eb7c88af689471b588aa2986597effc4c151b15c000bf88",
 }
 
 
@@ -30,7 +31,7 @@ def _field(html: str, pattern: str) -> str:
     return match[1]
 
 
-def _download(study: str) -> bytes:
+def _download(study: str, *, ddi: bool = False) -> bytes:
     with httpx.Client(follow_redirects=True, timeout=120) as client:
         page = client.get(URL, params={"dataset": study}).raise_for_status().text
         state = _field(page, r'name="javax.faces.ViewState"[^>]*value="([^"]+)"')
@@ -76,6 +77,9 @@ def _download(study: str) -> bytes:
         radio = _field(html, r'<input type="radio"[^>]*name="([^"]+)"[^>]*value="CSV"')
         fields = {radio: "CSV", tab + ":varTextarea": " ".join(COLUMNS[study])}
 
+        if ddi:
+            fields[tab + ":ddiFile"] = "on"
+
         for field, value in fields.items():
             submit(
                 form,
@@ -113,10 +117,11 @@ def _download(study: str) -> bytes:
                 render: tab + ":fileLinksPanel",
             },
         )
+        link = "DDI file" if ddi else "Data file"
         download = _field(
-            html, r'<button id="([^"]+)"[^>]*><span[^>]*></span><span[^>]*>Data file'
+            html, r'<button id="([^"]+)"[^>]*><span[^>]*></span><span[^>]*>' + link
         )
-        return (
+        content = (
             client.post(
                 URL + "index.jsf",
                 data={
@@ -130,14 +135,24 @@ def _download(study: str) -> bytes:
             .content
         )
 
+        if ddi:
+            # sda generates a timestamp and temporary filename outside the variable metadata.
+            variables = ElementTree.fromstring(content).find("dataDscr")
 
-def cached_subset(cache_dir: Path, study: str) -> pl.DataFrame:
-    """Verify the Release Before Reading or Publishing Its Cache."""
-    path = cache_dir / f"{study}.csv"
+            if variables is None:
+                raise ValueError("Missing SDA Variable Metadata")
+
+            return ElementTree.tostring(variables).strip() + b"\n"
+
+        return content
+
+
+def _cached(cache_dir: Path, study: str, *, ddi: bool = False) -> bytes:
+    path = cache_dir / f"{study}.{'xml' if ddi else 'csv'}"
     cached = path.is_file()
-    data = path.read_bytes() if cached else _download(study)
+    data = path.read_bytes() if cached else _download(study, ddi=ddi)
 
-    if sha256(data).hexdigest() != DIGESTS[study]:
+    if sha256(data).hexdigest() != DIGESTS[path.name]:
         raise ValueError(f"Unexpected ANES Subset Checksum for {path.name}")
 
     if not cached:
@@ -148,6 +163,17 @@ def cached_subset(cache_dir: Path, study: str) -> pl.DataFrame:
             temp.write_bytes(data)
             temp.replace(path)
 
+    return data
+
+
+def cached_ddi(cache_dir: Path) -> bytes:
+    """Verify the Cumulative Extract's Variable Metadata."""
+    return _cached(cache_dir, CDF, ddi=True)
+
+
+def cached_subset(cache_dir: Path, study: str) -> pl.DataFrame:
+    """Verify and Read the Selected Study Columns."""
+    data = _cached(cache_dir, study)
     weight = {"VCF0009z", "V200015a", "V240105a"}
     return pl.read_csv(data, infer_schema=False).select(
         pl.col(col)

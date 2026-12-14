@@ -1,71 +1,50 @@
-"""Ordered Stata Codes for the GSS 1972–2024 Release 3a."""
+import json
+from pathlib import Path
 
-# questionnaire.jsonl contains the data explorer question wording and fielding years,
-# the stata variable labels, and the original topic memberships.
-# keep unlabeled intermediate scale points and omit unordered residual answers.
-CODES: dict[str, tuple[int, ...]] = {
-    "spkath": (1, 2),
-    "spkmil": (1, 2),
-    "spkrac": (1, 2),
-    "spkhomo": (1, 2),
-    "spkmslm": (1, 2),
-    "libath": (1, 2),
-    "libmil": (1, 2),
-    "librac": (1, 2),
-    "libhomo": (1, 2),
-    "libmslm": (1, 2),
-    "colath": (4, 5),
-    "colmil": (4, 5),
-    "colrac": (4, 5),
-    "colhomo": (4, 5),
-    "colmslm": (4, 5),
-    "advfront": (1, 2, 3, 4),
-    "natspac": (1, 2, 3),
-    "natenvir": (1, 2, 3),
-    "natheal": (1, 2, 3),
-    "natcity": (1, 2, 3),
-    "natcrime": (1, 2, 3),
-    "natdrug": (1, 2, 3),
-    "nateduc": (1, 2, 3),
-    "natrace": (1, 2, 3),
-    "natarms": (1, 2, 3),
-    "nataid": (1, 2, 3),
-    "natfare": (1, 2, 3),
-    "natroad": (1, 2, 3),
-    "natsoc": (1, 2, 3),
-    "natmass": (1, 2, 3),
-    "natpark": (1, 2, 3),
-    "helpblk": (1, 2, 3, 4, 5),
-    "affrmact": (1, 2, 3, 4),
-    "fejobaff": (1, 2, 3, 4),
-    "fehire": (1, 2, 3, 4, 5),
-    "wrkwayup": (1, 2, 3, 4, 5),
-    "racdif1": (1, 2),
-    "racdif2": (1, 2),
-    "racdif3": (1, 2),
-    "racdif4": (1, 2),
-    "helpsick": (1, 2, 3, 4, 5),
-    "helppoor": (1, 2, 3, 4, 5),
-    "eqwlth": (1, 2, 3, 4, 5, 6, 7),
-    "polhitok": (1, 2),
-    "polabuse": (1, 2),
-    "polmurdr": (1, 2),
-    "polescap": (1, 2),
-    "polattak": (1, 2),
-    "courts": (1, 3, 2),
-    "cappun": (1, 2),
-    "conjudge": (1, 2, 3),
-    "premarsx": (1, 2, 3, 4),
-    "xmarsex": (1, 2, 3, 4),
-    "homosex": (1, 2, 3, 4),
-    "sexeduc": (1, 2),
-    "teensex": (1, 2, 3, 4),
-    "pillok": (1, 2, 3, 4),
-    "abdefect": (1, 2),
-    "abnomore": (1, 2),
-    "abhlth": (1, 2),
-    "abpoor": (1, 2),
-    "abrape": (1, 2),
-    "absingle": (1, 2),
-    "abany": (1, 2),
+import polars as pl
+
+# retain data explorer wording and topic memberships alongside recoding decisions.
+QUESTIONNAIRE = {
+    row["item"]: row
+    for row in map(
+        json.loads,
+        Path(__file__).with_name("questionnaire.jsonl").read_text().splitlines(),
+    )
 }
+
+
+def item_metadata(stata: pl.DataFrame) -> pl.DataFrame:
+    """Recover Scale Endpoints and Variable Labels From Stata Metadata."""
+    rows = []
+
+    labels = {
+        name: (label, values)
+        for name, label, values in stata.select(
+            "name", "label", "value_label_codes"
+        ).iter_rows()
+    }
+
+    for name, info in QUESTIONNAIRE.items():
+        if name not in labels:
+            continue
+
+        label, values = labels[name]
+        endpoints = [code for value in values if (code := int(value)) <= 2147483620]
+        codes = info.get("order") or [
+            code
+            for code in range(min(endpoints), max(endpoints) + 1)
+            if code not in info.get("exclude", ())
+        ]
+        rows.append((name, codes, label, info["text"], info["topic"]))
+
+    return pl.DataFrame(
+        rows,
+        schema={
+            "item": pl.String,
+            "codes": pl.List(pl.Int64),
+            "label": pl.String,
+            "text": pl.String,
+            "topic": pl.String,
+        },
+        orient="row",
+    )
