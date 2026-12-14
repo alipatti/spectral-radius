@@ -100,7 +100,6 @@ def margin_parameters(counts: np.ndarray) -> tuple[np.ndarray, np.ndarray, np.nd
     return cuts, *location_scale(cuts)
 
 
-@jax.enable_x64()
 @jax.jit
 def standardized_cuts(cuts: Array, mu: Array | float, s: Array | float) -> Array:
     cuts = jnp.asarray(cuts, dtype=jnp.float64)
@@ -130,7 +129,6 @@ def empirical_influence(cuts: np.ndarray, counts: np.ndarray) -> np.ndarray:
     return result
 
 
-@jax.enable_x64()
 def item_logp(cuts: Array, mu: Array | float = 0.0, s: Array | float = 0.0) -> Array:
     """Map Invariant Cuts, Location, and Log Variance to Category Log Masses."""
     edges = jnp.r_[-jnp.inf, jnp.asarray(cuts, dtype=jnp.float64), jnp.inf]
@@ -141,7 +139,6 @@ def item_logp(cuts: Array, mu: Array | float = 0.0, s: Array | float = 0.0) -> A
     return _interval(a[:-1], a[1:], width)
 
 
-@jax.enable_x64()
 @jax.jit(static_argnums=1)
 def unpack(theta: Array, cuts: int) -> tuple[Array, Array, Array]:
     tau = theta[0] + jnp.r_[0.0, jnp.cumsum(jnp.exp(theta[1:cuts]))]
@@ -156,14 +153,13 @@ def _loss(theta: Array, counts: Array, ncuts: int) -> Array:
     return -jnp.sum(counts * jnp.where(counts > 0, logp, 0))
 
 
-item_objective = jax.enable_x64()(jax.jit(jax.value_and_grad(_loss)))
+item_objective = jax.jit(jax.value_and_grad(_loss))
 
 
 def _local(theta: Array) -> Array:
     return item_logp(theta[:-2], theta[-2], theta[-1])
 
 
-@jax.enable_x64()
 @jax.jit
 def item_derivatives(theta: Array, counts: Array) -> tuple[Array, Array, Array]:
     def loss(point: Array) -> Array:
@@ -265,7 +261,6 @@ def _conditional_logp(r: Array, bounds: Array) -> Array:
     )
 
 
-@jax.enable_x64()
 def pair_logp(r: Array, a: Array, b: Array, occupied: Array | bool) -> Array:
     """Evaluate Joint Log Masses for a Batch of Correlations and Fixed Margins.
 
@@ -372,7 +367,6 @@ def _blocks(
         start = stop
 
 
-@jax.enable_x64()
 def pair_likelihood(
     r: np.ndarray, a: np.ndarray, b: np.ndarray, counts: np.ndarray
 ) -> np.ndarray:
@@ -380,7 +374,6 @@ def pair_likelihood(
     return np.concatenate([np.asarray(value)[:n] for n, value in blocks])
 
 
-@jax.enable_x64()
 def pair_derivatives(
     r: np.ndarray, a: np.ndarray, b: np.ndarray, counts: np.ndarray
 ) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
