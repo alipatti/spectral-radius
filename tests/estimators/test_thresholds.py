@@ -87,21 +87,25 @@ def test_recover_location_scale(
 def test_invariance_effective_dimensions() -> None:
     """Exclude Empty Years and Globally Empty Categories From Restrictions."""
     counts = np.array([[3, 0, 6, 4, 7], [0, 0, 0, 0, 0], [8, 0, 5, 9, 2]])
-    *_, df = _fit_item(counts)
+    df = _fit_item(counts, np.arange(len(counts))).df
     assert df == 1
 
 
 def test_empty_category() -> None:
     """Pool an Empty Intermediate Category Across Years Under Invariance."""
     counts = np.array([[15.0, 18.0, 12.0, 10.0], [21.0, 0.0, 14.0, 13.0]])
-    a, mu, s, *_ = _fit_item(counts)
+    fit = _fit_item(counts, np.arange(len(counts)))
+    a = fit.a
+    mu, s = fit.anchored_parameters().T
     assert np.all(np.diff(a, axis=1) > 0)
     assert np.allclose(a, (a[0] - mu[:, None]) * np.exp(-s[:, None] / 2))
 
 
 def test_boundary_year() -> None:
     """Retain Empirical Cuts and Surface an Unidentified Ternary Scale."""
-    a, _, s, *_ = _fit_item(np.array([[10.0, 20.0, 10.0], [20.0, 0.0, 20.0]]))
+    fit = _fit_item(np.array([[10.0, 20.0, 10.0], [20.0, 0.0, 20.0]]), np.arange(2))
+    a = fit.a
+    _, s = fit.anchored_parameters().T
     assert np.array_equal(a[1], [0.0, 0.0])
     assert np.isnan(s[1])
 
@@ -160,7 +164,9 @@ def test_refined_scale_covariance() -> None:
             ],
         ]
     )
-    a, mu, s, *_ = _fit_item(counts)
+    fit = _fit_item(counts, np.arange(len(counts)))
+    a = fit.a
+    mu, s = fit.anchored_parameters().T
     scores, information, _ = item_system(a[0], mu, s, counts)
     influence = np.linalg.solve(information, scores.reshape(12, -1).T).T[:, 4::2]
     covariance = influence.T @ (counts.reshape(-1, 1) * influence)

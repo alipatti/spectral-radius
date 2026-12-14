@@ -5,12 +5,13 @@ import polars as pl
 from scipy.optimize import minimize
 from scipy.special import xlogy
 
-from polarization.data.margins import univariate_margins
+from polarization.data.design import SurveyYear, prepare_years
 from polarization.data.survey import Survey
 from polarization.estimators.measurement import (
     MIN_CUTS,
     MIN_YEARS,
     configure_cache,
+    empirical_influence,
     inverse_margin,
     item_objective,
     item_system,
@@ -21,9 +22,81 @@ from polarization.estimators.measurement import (
 
 
 @dataclass(frozen=True)
+class CutInfluence:
+    """Map Source Cluster Scores to One Item-Year's Fitted Cuts."""
+
+    rows: slice
+    scores: np.ndarray
+    jacobian: np.ndarray
+
+
+@dataclass(frozen=True)
+class ItemFit:
+    """Retain the Reduced Support and Parameters of an Invariant Fit."""
+
+    years: np.ndarray
+    counts: np.ndarray
+    categories: np.ndarray
+    regular: np.ndarray
+    a: np.ndarray
+    location: np.ndarray
+    log_scale: np.ndarray
+    deviance: float
+    df: int
+
+    def anchored_parameters(self) -> np.ndarray:
+        """Express Identified Locations and Log Scales Relative to the Base Year."""
+        parameters = np.full((len(self.years), 2), np.nan)
+        parameters[0] = 0
+
+        if len(self.regular) and self.regular[0] == 0:
+            parameters[self.regular] = np.column_stack((self.location, self.log_scale))
+
+        return parameters
+
+    def linearize(
+        self, adjusted: list[np.ndarray], rows: list[slice], n: int
+    ) -> tuple[dict[int, CutInfluence], dict[int, np.ndarray]]:
+        cuts = {}
+        scales = {}
+        width = len(self.categories) - 1
+        for t, margin in enumerate(self.counts):
+            if width <= 2 or t not in self.regular:
+                cuts[t] = CutInfluence(
+                    rows[t], adjusted[t], empirical_influence(self.a[t], margin)
+                )
+
+        if not len(self.regular):
+            return cuts, scales
+
+        tau = self.a[self.regular[0], self.categories[:-1]]
+        local, info, jac = item_system(
+            tau,
+            self.location,
+            self.log_scale,
+            self.counts[np.ix_(self.regular, self.categories)],
+        )
+        scores = np.zeros((n, len(info)))
+        for k, t in enumerate(self.regular):
+            scores[rows[t]] = adjusted[t][:, self.categories] @ local[k]
+        influence = np.linalg.solve(info, scores.T).T
+        mapping = np.searchsorted(
+            self.categories, np.arange(self.a.shape[1]), side="right"
+        )
+        for k, t in enumerate(self.regular):
+            if width > 2:
+                gradient = np.pad(jac[k].T, ((0, 0), (1, 1)))[:, mapping]
+                cuts[t] = CutInfluence(slice(None), influence, gradient)
+            if k and self.regular[0] == 0:
+                scales[t] = influence[:, width + 2 * k - 1]
+        return cuts, scales
+
+
+@dataclass(frozen=True)
 class ThresholdFit:
     """Store Fitted Cuts, Margins, and Diagnostics."""
 
+    items: dict[str, ItemFit]
     standardized: pl.DataFrame
     scales: pl.DataFrame
     invariance: pl.DataFrame
@@ -79,79 +152,75 @@ def _regular_fit(
     return np.asarray(standardized_cuts(tau, mu[:, None], s[:, None])), mu, s, deviance
 
 
-def _fit_item(
-    counts: np.ndarray,
-) -> tuple[np.ndarray, np.ndarray, np.ndarray, float, int]:
-    active = counts.sum(axis=0) > 0
-    reduced = counts[:, active]
-    observed = reduced > 0
-    # singletons, adjacent pairs, and the two extremes have saturated boundary fits
-    n = observed.sum(axis=1)
-    regular = n > 2
-
-    if reduced.shape[1] > 2:
-        adjacent = (observed[:, :-1] & observed[:, 1:]).any(axis=1)
-        regular |= (n == 2) & ~adjacent & ~(observed[:, 0] & observed[:, -1])
-
-    if regular.all() and active.all():
-        return (*_regular_fit(counts), (len(counts) - 1) * (counts.shape[1] - 3))
-
+def _fit_item(counts: np.ndarray, years: np.ndarray) -> ItemFit:
+    regular = np.arange(len(counts))
+    categories = np.arange(counts.shape[1])
     a = inverse_margin(counts)
-    mu = np.full(len(a), np.nan)
-    s = mu.copy()
+    location = log_scale = np.empty(0)
     deviance, df = 0.0, 0
 
-    if regular.any():
-        fitted, location, log_scale, deviance, df = _fit_item(reduced[regular])
-        extended = np.pad(fitted, ((0, 0), (1, 1)), constant_values=(-np.inf, np.inf))
-        a[regular] = extended[:, active.cumsum()[:-1]]
+    while len(regular):
+        observed = counts[np.ix_(regular, categories)] > 0
+        active = observed.any(axis=0)
+        observed = observed[:, active]
+        categories = categories[active]
+        n = observed.sum(axis=1)
+        keep = n > 2
 
-        if regular[0]:
-            mu[regular], s[regular] = location, log_scale
+        if len(categories) > 2:
+            adjacent = (observed[:, :-1] & observed[:, 1:]).any(axis=1)
+            keep |= (n == 2) & ~adjacent & ~(observed[:, 0] & observed[:, -1])
 
-    mu[0] = s[0] = 0.0
-    return a, mu, s, deviance, df
+        if keep.all():
+            reduced = counts[np.ix_(regular, categories)]
+            fitted, location, log_scale, deviance = _regular_fit(reduced)
+            df = (len(regular) - 1) * (len(categories) - 3)
+            extended = np.pad(
+                fitted, ((0, 0), (1, 1)), constant_values=(-np.inf, np.inf)
+            )
+            a[regular] = extended[
+                :, np.searchsorted(categories, np.arange(a.shape[1]), side="right")
+            ]
+            break
+        regular = regular[keep]
+
+    return ItemFit(
+        years, counts, categories, regular, a, location, log_scale, deviance, df
+    )
 
 
-def fit_thresholds(survey: Survey) -> ThresholdFit:
+def fit_thresholds(survey: Survey | dict[int, SurveyYear]) -> ThresholdFit:
     """Fit Invariant Margins Using Available Responses in Each Fielded Year."""
     configure_cache()
-    margins = univariate_margins(survey)
-    cells = (
-        survey.items.select("year", "item", "n_categories")
-        .join(
-            margins,
-            on=["year", "item"],
-            how="left",
-            validate="1:m",
-        )
-        .sort("item", "year", "response")
-    )
+    cells = {}
+    for year, design in prepare_years(survey).items():
+        counts = design.indicators.T @ design.weights
+        for j, item in enumerate(design.items):
+            cells.setdefault(item, {})[year] = counts[
+                design.offsets[j] : design.offsets[j + 1]
+            ]
+    fits = {}
     cuts, scales, diagnostics = [], [], []
 
-    for (item,), group in cells.partition_by("item", as_dict=True).items():
-        years = group["year"].unique().sort().to_numpy()
-        categories = group["n_categories"][0]
-        counts = np.zeros((len(years), categories))
-        observed = group.drop_nulls("response")
-        counts[
-            np.searchsorted(years, observed["year"]),
-            observed["response"].to_numpy() - 1,
-        ] = observed["weight"]
-        a, mu, s, deviance, df = _fit_item(counts)
+    for item, margins in sorted(cells.items()):
+        years = np.array(sorted(margins))
+        counts = np.stack([margins[y] for y in years])
+        categories = counts.shape[1]
+        fit = fits[item] = _fit_item(counts, years)
         cuts.extend(
             (int(year), item, k, x)
-            for year, row in zip(years, a, strict=True)
+            for year, row in zip(years, fit.a, strict=True)
             for k, x in enumerate(row, 1)
         )
 
         if categories > 2:
             scales.extend(
-                (int(year), item, m, v) for year, m, v in zip(years, mu, s, strict=True)
+                (int(year), item, m, v)
+                for year, (m, v) in zip(years, fit.anchored_parameters(), strict=True)
             )
 
         if categories > 3:
-            diagnostics.append((item, deviance, df))
+            diagnostics.append((item, fit.deviance, fit.df))
 
     key = {"year": pl.Int64, "item": pl.String}
     table = (
@@ -168,6 +237,7 @@ def fit_thresholds(survey: Survey) -> ThresholdFit:
         .sort("year", "item", "cut")
     )
     return ThresholdFit(
+        fits,
         table,
         pl.DataFrame(
             scales, schema={**key, "mu": pl.Float64, "s": pl.Float64}, orient="row"

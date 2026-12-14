@@ -10,11 +10,8 @@ from .download import cached_columns
 from .items import item_metadata
 
 
-def recode_gss(raw: pl.DataFrame, metadata: pl.DataFrame | None = None) -> Survey:
+def recode_gss(raw: pl.DataFrame, metadata: pl.DataFrame) -> Survey:
     """Recode Raw GSS Columns Using the 1972–2024 Questionnaire."""
-    if metadata is None:
-        metadata = _metadata(cached_columns(Path("data/gss")))
-
     codes = dict(metadata.select("item", "codes").iter_rows())
     names = [name for name in codes if name in raw.columns]
     weights = [

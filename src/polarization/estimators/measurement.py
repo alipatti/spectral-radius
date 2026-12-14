@@ -16,6 +16,8 @@ __all__ = ["item_logp", "pair_logp"]
 
 def configure_cache() -> None:
     """Use the User Cache Unless the Caller Selected a JAX Cache."""
+    jax.config.update("jax_persistent_cache_min_compile_time_secs", 0)
+
     if jax.config.jax_compilation_cache_dir is None:
         root = Path(os.environ.get("XDG_CACHE_HOME", ""))
         if not root.is_absolute():
@@ -283,33 +285,35 @@ def pair_logp(r: Array, a: Array, b: Array, occupied: Array | bool) -> Array:
 
     def refine(values: Array) -> Array:
         block = 16
-        index = jnp.flatnonzero(
-            direct, size=direct.size + block, fill_value=direct.size
-        )
+        size = ((direct.size + block - 1) // block) * block
+        index = jnp.flatnonzero(direct, size=size, fill_value=direct.size)
 
-        def update(k: Array, output: Array) -> Array:
-            cells = lax.dynamic_slice_in_dim(index, k * block, block)
+        def integrate(cells: Array) -> Array:
             t, i, j = jnp.unravel_index(cells, direct.shape)
             bounds = jnp.stack((x[t, i], x[t, i + 1], y[t, j], y[t, j + 1]), axis=1)
-            fixed = jax.vmap(_conditional_logp)(r[t], bounds)
-            return output.at[cells].set(fixed, mode="drop")
+            return jax.vmap(_conditional_logp)(r[t], bounds)
 
-        return lax.fori_loop(
-            0, (direct.sum() + block - 1) // block, update, values.ravel()
-        ).reshape(values.shape)
+        def evaluate(cells: Array) -> Array:
+            return lax.cond(
+                cells[0] < direct.size, integrate, lambda _: jnp.zeros(block), cells
+            )
+
+        fixed = lax.map(evaluate, index.reshape(-1, block))
+        return (
+            values.ravel()
+            .at[index]
+            .set(fixed.ravel(), mode="drop")
+            .reshape(values.shape)
+        )
 
     return jnp.where(valid, lax.cond(direct.any(), refine, lambda v: v, logp), -jnp.inf)
 
 
-def _log_prior(r: Array) -> Array:
-    return jnp.log1p(-r * r)
-
-
 @jax.jit(compiler_options={"xla_backend_optimization_level": 1})
-def _posterior(r: Array, a: Array, b: Array, counts: Array) -> Array:
+def _likelihood(r: Array, a: Array, b: Array, counts: Array) -> Array:
     occupied = counts > 0
     logp = pair_logp(r, a, b, occupied)
-    return jnp.sum(counts * jnp.where(occupied, logp, 0), axis=(1, 2)) + _log_prior(r)
+    return jnp.sum(counts * jnp.where(occupied, logp, 0), axis=(1, 2))
 
 
 @jax.jit(compiler_options={"xla_backend_optimization_level": 1})
@@ -342,8 +346,7 @@ def pair_derivatives(
         idx = jnp.arange(width)
         return (summed[idx % 2, :, idx] + summed[idx % 2, :, idx + 1]).T
 
-    prior = jax.vmap(jax.grad(jax.grad(_log_prior)))(r)
-    information = -prior - (counts * derivative[4]).sum(axis=(1, 2))
+    information = -(counts * derivative[4]).sum(axis=(1, 2))
     return score, information, mixed(0, a.shape[1]), mixed(1, b.shape[1])
 
 
@@ -369,25 +372,8 @@ def _blocks(
 
 
 @jax.enable_x64()
-def pair_posterior(
+def pair_likelihood(
     r: np.ndarray, a: np.ndarray, b: np.ndarray, counts: np.ndarray
 ) -> np.ndarray:
-    blocks = [(n, _posterior(*args)) for n, args in _blocks(r, a, b, counts)]
+    blocks = [(n, _likelihood(*args)) for n, args in _blocks(r, a, b, counts)]
     return np.concatenate([np.asarray(value)[:n] for n, value in blocks])
-
-
-@jax.enable_x64()
-def pair_influences(
-    r: np.ndarray, a: np.ndarray, b: np.ndarray, counts: np.ndarray
-) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
-    blocks = [(n, pair_derivatives(*args)) for n, args in _blocks(r, a, b, counts)]
-    score, information, left, right = (
-        np.concatenate([np.asarray(outputs[k])[:n] for n, outputs in blocks])
-        for k in range(4)
-    )
-    na, nb = counts.shape[1:]
-    return (
-        score[:, :na, :nb] / information[:, None, None],
-        left[:, : na - 1] / information[:, None],
-        right[:, : nb - 1] / information[:, None],
-    )

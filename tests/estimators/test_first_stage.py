@@ -12,13 +12,15 @@ def test_joint_kernel_draws(first_stage: FirstStage) -> None:
     stage = first_stage
     year = 1
     a, b = np.triu_indices(3, 1)
-    z = stage.cluster_influences[year]
-    rho = stage.correlations[year, a, b]
+    z = stage.kernels[year].influences
+    rho = stage.kernels[year].rho
     variance = (z**2).sum(axis=0)
-    assert np.allclose(stage.kernels[year, a, b], rho**2 - variance)
-    multipliers = np.random.default_rng(13).standard_normal((24, len(z)))
-    draws = stage.draw_kernels(year, np.random.default_rng(13), 24)
-    expected = (rho + multipliers @ z) ** 2 - 2 * variance
+    assert np.allclose(stage.kernels[year].corrected[a, b], rho**2 - variance)
+    factor = stage.kernels[year].multiplier_factor
+    np.testing.assert_allclose(factor.T @ factor, z.T @ z)
+    multipliers = np.random.default_rng(13).standard_normal((24, len(factor)))
+    draws = stage.kernels[year].draw(np.random.default_rng(13), 24)
+    expected = (rho + multipliers @ factor) ** 2 - 2 * variance
     assert np.allclose(draws[:, a, b], expected)
     assert np.array_equal(draws, draws.transpose(0, 2, 1))
     assert (draws.diagonal(axis1=1, axis2=2) == 1).all()

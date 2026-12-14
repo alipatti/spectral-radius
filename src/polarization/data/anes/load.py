@@ -53,12 +53,9 @@ def _response(name: str, codes: list[int]) -> pl.Expr:
 def recode_anes(
     raw: pl.DataFrame,
     modern: dict[int, pl.DataFrame],
-    metadata: pl.DataFrame | None = None,
+    metadata: pl.DataFrame,
 ) -> Survey:
     """Recode Cumulative Opinions and Select Fresh Cross-Sections."""
-    if metadata is None:
-        metadata = item_metadata(cached_ddi(Path("data/anes")))
-
     keys = ["year", "respondent_id"]
     raw = raw.rename({"VCF0004": "year", "VCF0006": "respondent_id"})
     historical = raw.filter((pl.col("year") < 2020) & (pl.col("VCF0016") == 0)).select(

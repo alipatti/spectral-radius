@@ -1,139 +1,16 @@
-"""Check the Gaussian Copula With Pair- and Year-Specific Free Thresholds."""
-
 from collections.abc import Callable
-from itertools import combinations
 
-import jax
-import jax.numpy as jnp
 import numpy as np
 import polars as pl
 import pytest
-from jax import Array
-from scipy.special import ndtr, ndtri, rel_entr, stdtrit
-from scipy.stats import binom, chi2, kstest
+from scipy.special import ndtr, stdtrit
+from scipy.stats import binom, kstest
 
 from polarization.data.simulated import SimulationConfig, simulate
 from polarization.data.survey import Survey
-from polarization.estimators.measurement import MIN_CUTS, pad_to, pair_logp
-from polarization.estimators.sampling import cluster_membership, stratified_totals
+from polarization.diagnostics.copula import pair_checks
 
 pytestmark = pytest.mark.assumptions
-
-
-@jax.jit
-def _probabilities(a: Array, b: Array, rho: Array) -> Array:
-    return jnp.exp(pair_logp(rho[None], a[None], b[None], True)[0])
-
-
-_jacobian = jax.jit(jax.jacfwd(_probabilities, argnums=(0, 1, 2)))
-
-
-@jax.enable_x64()
-def _fit(observed: np.ndarray) -> np.ndarray:
-    # start at independence and fit both sets of cuts and rho by fisher scoring
-    na, nb = np.array(observed.shape) - 1
-    theta = np.r_[
-        ndtri(observed.sum(1).cumsum()[:-1]), ndtri(observed.sum(0).cumsum()[:-1]), 0.0
-    ]
-
-    def unpack(point: np.ndarray) -> tuple[np.ndarray, np.ndarray, float]:
-        return point[:na], point[na : na + nb], float(point[-1])
-
-    width = max(na, nb, MIN_CUTS)
-
-    def inputs(point: np.ndarray) -> tuple[np.ndarray, np.ndarray, float]:
-        a, b, rho = unpack(point)
-        return pad_to(a, (width,), np.inf), pad_to(b, (width,), np.inf), rho
-
-    def probabilities(point: np.ndarray) -> np.ndarray:
-        return np.asarray(_probabilities(*inputs(point)))[: na + 1, : nb + 1]
-
-    p = probabilities(theta)
-    for _ in range(60):
-        left, right, corr = _jacobian(*inputs(theta))
-        jac = np.dstack(
-            (np.asarray(left)[:, :, :na], np.asarray(right)[:, :, :nb], corr)
-        )[: na + 1, : nb + 1]
-        positive = p > 0
-        root = np.sqrt(p[positive])
-        direction = np.linalg.lstsq(
-            jac[positive] / root[:, None],
-            (observed[positive] - p[positive]) / root,
-            rcond=None,
-        )[0]
-        if np.max(np.abs(direction)) < 1e-7:
-            return p
-
-        loss = rel_entr(observed, p).sum()
-        for _ in range(40):
-            trial = theta + direction
-            a, b, rho = unpack(trial)
-            if abs(rho) < 1 and (np.diff(a) > 0).all() and (np.diff(b) > 0).all():
-                candidate = probabilities(trial)
-                if rel_entr(observed, candidate).sum() <= loss + 1e-15:
-                    theta, p = trial, candidate
-                    break
-            direction *= 0.5
-        else:
-            raise RuntimeError("Copula Likelihood Line Search Failed")
-    raise RuntimeError("Copula Likelihood Did Not Converge")
-
-
-def pair_checks(survey: Survey) -> pl.DataFrame:
-    rows = []
-    membership = cluster_membership(survey)
-    items = survey.items.filter(pl.col("n_categories") >= 4)
-    answers = survey.responses.join(
-        items.select("year", "item"), on=["year", "item"], how="semi", validate="m:m"
-    )
-    for (year,), responses in answers.partition_by("year", as_dict=True).items():
-        people = membership.filter(year=year)
-        strata = people.unique("cluster").sort("cluster")["stratum"].to_numpy()
-        wide = people.join(
-            responses.pivot(on="item", index="respondent_id", values="response"),
-            on="respondent_id",
-            how="left",
-            validate="1:1",
-        )
-        names = items.filter(year=year)["item"].sort().to_list()
-        for left, right in combinations(names, 2):
-            if left not in wide.columns or right not in wide.columns:
-                continue
-            joint = wide.select(left, right, "weight", "cluster").drop_nulls()
-            a, i = np.unique(joint[left], return_inverse=True)
-            b, j = np.unique(joint[right], return_inverse=True)
-            if min(len(a), len(b)) < 4:
-                continue
-
-            shape = len(a), len(b)
-            cells = len(b) * i + j
-            totals = np.bincount(
-                joint["cluster"].to_numpy() * np.prod(shape) + cells,
-                weights=joint["weight"],
-                minlength=len(strata) * np.prod(shape),
-            ).reshape(len(strata), -1)
-            observed = totals.sum(axis=0) / totals.sum()
-            # match the trace of the multinomial proportion covariance to its
-            # stratified psu sandwich, retaining zero totals for nonresponding psus.
-            # this effective n approximates a common design effect across cells.
-            residual = totals - totals.sum(axis=1, keepdims=True) * observed
-            scores = stratified_totals(residual, strata) / totals.sum()
-            n_eff = (1 - observed @ observed) / np.square(scores).sum()
-            table = observed.reshape(shape)
-            p = _fit(table)
-            df = len(a) * len(b) - len(a) - len(b)
-            statistic = 2 * n_eff * rel_entr(table, p).sum()
-            rows.append((year, left, right, chi2.sf(statistic, df)))
-    return pl.DataFrame(
-        rows,
-        schema={
-            "year": pl.Int64,
-            "item_a": pl.String,
-            "item_b": pl.String,
-            "p_value": pl.Float64,
-        },
-        orient="row",
-    )
 
 
 def _simulated_p_values(
@@ -214,10 +91,6 @@ def test_t_copula_power(duplicate_within_psu: Callable[[Survey], Survey]) -> Non
     assert rejected >= 0.9 * len(p_values)
 
 
-class CopulaRejected(AssertionError):
-    """Reject the Gaussian Copula in at Least One Pair-Year."""
-
-
 @pytest.mark.parametrize("panel", ["gss_panel", "anes_panel"])
 def test_survey_copula(panel: str, request: pytest.FixtureRequest) -> None:
     """Check Joint Fit Across the Balanced Panel With Familywise Error Control."""
@@ -232,33 +105,3 @@ def test_survey_copula(panel: str, request: pytest.FixtureRequest) -> None:
         == expected
     )
     assert np.isfinite(p).all() and ((0 <= p) & (p <= 1)).all()
-    by_pair = (
-        results.group_by("item_a", "item_b")
-        .agg(
-            reject=(pl.col("p_value") < 0.05).sum(),
-            years=pl.len(),
-            median=pl.col("p_value").median(),
-        )
-        .sort(
-            ["reject", "median", "item_a", "item_b"],
-            descending=[True, False, False, False],
-        )
-    )
-    worst = ", ".join(
-        f"{a}/{b} {reject}/{years}"
-        for a, b, reject, years, _ in by_pair.head(5).iter_rows()
-    )
-    q10, median, q90 = np.quantile(p, [0.1, 0.5, 0.9])
-    # bonferroni controls familywise error even when pairs share respondents.
-    adjusted = int((p < 0.05 / p.size).sum())
-    summary = (
-        f"{panel}: {(p < 0.05).sum()}/{p.size} reject at 5%; {adjusted} after Bonferroni. "
-        f"p10/median/p90 = {q10:.3g}/{median:.3g}/{q90:.3g}. Most rejections: {worst}."
-    )
-    print(summary)
-    request.node.add_marker(
-        pytest.mark.xfail(strict=False, raises=CopulaRejected, reason=summary)
-    )
-
-    if adjusted:
-        raise CopulaRejected(summary)

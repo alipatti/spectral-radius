@@ -5,42 +5,10 @@ from dataclasses import dataclass
 from functools import cached_property
 
 import numpy as np
-import polars as pl
 from scipy.linalg import cho_solve, cholesky, eigh, solve_triangular
 from scipy.optimize import minimize
 from scipy.special import logsumexp
 from scipy.stats import multivariate_t
-
-
-def nearest_correlation(matrix: np.ndarray) -> np.ndarray:
-    """Project a Symmetric Matrix Onto Correlation Matrices in Frobenius Norm."""
-    matrix = np.asarray(matrix, dtype=np.float64)
-
-    if np.all(matrix.diagonal() == 1) and np.linalg.eigvalsh(matrix)[0] >= 0:
-        return matrix.copy()
-
-    current = matrix
-    correction = np.zeros_like(matrix)
-    tolerance = 1e-13 * max(1, np.linalg.norm(matrix))
-
-    for _ in range(1000):
-        residual = current - correction
-        values, vectors = np.linalg.eigh(residual)
-        positive = (vectors * values.clip(min=0)) @ vectors.T
-        correction = positive - residual
-        current = positive.copy()
-        np.fill_diagonal(current, 1)
-
-        error = np.linalg.norm(current - positive)
-
-        if error <= tolerance:
-            # congruence restores the diagonal while preserving semidefiniteness
-            sd = np.sqrt(positive.diagonal())
-            return positive / np.outer(sd, sd)
-
-    raise RuntimeError(
-        f"Correlation Projection Failed to Converge (Residual {error:.6g})"
-    )
 
 
 class WalkPrior:
@@ -54,19 +22,12 @@ class WalkPrior:
 
         self.elapsed = np.asarray(years[1:] - years[0], dtype=float)
         self.n_items = kernels.shape[1]
-        self.min_eigenvalues = np.linalg.eigvalsh(kernels)[:, 0]
-        projected = kernels.astype(float, copy=True)
-
-        for t in np.flatnonzero(self.min_eigenvalues < 0):
-            projected[t] = nearest_correlation(kernels[t])
-
-        self.projection_distances = np.linalg.norm(projected - kernels, axis=(1, 2))
-        values, vectors = np.linalg.eigh(projected[:-1])
+        values, vectors = np.linalg.eigh(kernels)
         self._step_roots = (
             vectors * np.sqrt(gaps[:, None] * values.clip(min=0))[:, None, :]
         )
         self._sqrt_gaps = np.sqrt(gaps)
-        self._cumulative = np.cumsum(gaps[:, None, None] * projected[:-1], axis=0)
+        self._cumulative = np.cumsum(gaps[:, None, None] * kernels, axis=0)
         self._years, self._items = np.indices((gaps.size, self.n_items)).reshape(2, -1)
 
     def _components(
@@ -150,25 +111,6 @@ class HyperparameterPosterior:
     def ess(self) -> float:
         return float(1 / (self.weights @ self.weights))
 
-    def summaries(self) -> pl.DataFrame:
-        """Summarize the Weighted Posterior on the Original Scales."""
-        rows = []
-        positive = self.weights > 0
-        weights = self.weights[positive]
-
-        for name, logs in zip(("omega", "psi"), self.draws[positive].T, strict=True):
-            values = np.exp(logs)
-            mean = weights @ values
-            sd = np.sqrt(weights @ ((values - mean) ** 2))
-            quantiles = np.quantile(
-                values, [0.05, 0.5, 0.95], weights=weights, method="inverted_cdf"
-            )
-            rows.append((name, mean, sd, *quantiles))
-
-        return pl.DataFrame(
-            rows, schema=["parameter", "mean", "sd", "p05", "p50", "p95"], orient="row"
-        )
-
 
 @dataclass(frozen=True)
 class WalkPosterior:
@@ -227,18 +169,30 @@ def _hessian(objective: Callable[[np.ndarray], float], mode: np.ndarray) -> np.n
     return curvature
 
 
+@dataclass(frozen=True)
+class ScaleObservations:
+    """Align Post-Base Scale Estimates With Both Sampling Covariance Axes."""
+
+    values: np.ndarray
+    year_index: np.ndarray
+    item_index: np.ndarray
+    covariance: np.ndarray
+
+
 class WalkModel:
     """Condition the Walk on Arbitrarily Ordered First-Stage Observations."""
 
     def __init__(
         self,
         prior: WalkPrior,
-        observed: np.ndarray,
-        year_index: np.ndarray,
-        item_index: np.ndarray,
-        sampling_covariance: np.ndarray,
+        scales: ScaleObservations,
     ) -> None:
         """Use Zero-Based Survey and Item Indices, Excluding Survey Index Zero."""
+        observed, year_index, item_index = (
+            scales.values,
+            scales.year_index,
+            scales.item_index,
+        )
         if not observed.size or np.any(
             (year_index < 1) | (year_index > prior.elapsed.size)
         ):
@@ -250,7 +204,7 @@ class WalkModel:
         self.prior = prior
         self._indices = (year_index - 1, item_index)
         self._base, self._common = prior._components(self._indices, self._indices)
-        self._sampling = sampling_covariance
+        self._sampling = scales.covariance
         self._data = np.column_stack((prior.elapsed[year_index - 1], observed))
 
     def _restricted_fit(self, omega: float, psi: float) -> _RestrictedFit:
@@ -318,6 +272,23 @@ class WalkModel:
             raise ValueError(
                 "Need Four Scale Observations for a Proper Dispersion Posterior"
             )
+
+        if np.unique(elapsed).size < 3:
+            raise ValueError(
+                "Need Observations in Three Post-Base Years to Identify Psi"
+            )
+
+        values, shocks, _, _ = self._contrasts
+        # flat scale priors need two contrasts per dispersion and three jointly.
+        positive = values > len(values) * np.finfo(float).eps
+        rank = positive.sum()
+
+        if rank < 2 or (
+            rank == 2
+            and np.linalg.norm(shocks[~positive])
+            <= np.linalg.norm(shocks) * len(values) * np.finfo(float).eps
+        ):
+            raise ValueError("Insufficient Dispersion Rank After Removing Drift")
 
         residual = observed - elapsed * ((elapsed @ observed) / (elapsed @ elapsed))
         scale = np.sqrt(np.mean((residual**2 + self._sampling.diagonal()) / elapsed))

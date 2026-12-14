@@ -1,13 +1,10 @@
-from dataclasses import dataclass, fields
+from dataclasses import dataclass
 
 import numpy as np
-import polars as pl
 
 from polarization.data.survey import Survey
-from polarization.estimands import estimands
 from polarization.estimators.first_stage import FirstStage, fit_first_stage
 from polarization.estimators.walk import (
-    HyperparameterPosterior,
     WalkModel,
     WalkPosterior,
     WalkPrior,
@@ -20,51 +17,47 @@ class TwoStageFit:
 
     first_stage: FirstStage
     posterior: WalkPosterior
+    min_eigenvalues: np.ndarray
+    projection_distances: np.ndarray
 
-    @property
-    def hyperparameters(self) -> HyperparameterPosterior:
-        return self.posterior.hyperparameters
 
-    @property
-    def min_eigenvalues(self) -> np.ndarray:
-        return self.posterior.model.prior.min_eigenvalues
+def nearest_correlation(matrix: np.ndarray) -> np.ndarray:
+    """Project a Symmetric Matrix Onto Correlation Matrices in Frobenius Norm."""
+    matrix = np.asarray(matrix, dtype=np.float64)
 
-    @property
-    def projection_distances(self) -> np.ndarray:
-        return self.posterior.model.prior.projection_distances
+    if np.all(matrix.diagonal() == 1) and np.linalg.eigvalsh(matrix)[0] >= 0:
+        return matrix.copy()
 
-    def summaries(
-        self,
-        rng: np.random.Generator,
-        size: int = 4000,
-        *,
-        components: int | None = None,
-    ) -> pl.DataFrame:
-        """Summarize Yearly Estimands Over Posterior Paths and Mixture Components."""
-        paths = self.posterior.draw(rng, size, components=components)
-        stage = self.first_stage
-        rows = []
+    current = matrix
+    correction = np.zeros_like(matrix)
+    tolerance = 1e-13 * max(1, np.linalg.norm(matrix))
 
-        for t, year in enumerate(stage.years):
-            samples: dict[str, list[np.ndarray]] = {}
+    for _ in range(1000):
+        residual = current - correction
+        values, vectors = np.linalg.eigh(residual)
+        positive = (vectors * values.clip(min=0)) @ vectors.T
+        correction = positive - residual
+        current = positive.copy()
+        np.fill_diagonal(current, 1)
 
-            for start in range(0, size, 128):
-                chunk = paths[start : start + 128, t]
-                kernels = stage.draw_kernels(t, rng, len(chunk))
-                draws = estimands(chunk, kernels)
+        error = np.linalg.norm(current - positive)
 
-                for field in fields(draws):
-                    samples.setdefault(field.name, []).append(
-                        getattr(draws, field.name)
-                    )
+        if error <= tolerance:
+            # congruence restores the diagonal while preserving semidefiniteness
+            sd = np.sqrt(positive.diagonal())
+            return positive / np.outer(sd, sd)
 
-            for name, chunks in samples.items():
-                p05, p50, p95 = np.quantile(np.concatenate(chunks), [0.05, 0.5, 0.95])
-                rows.append((year, name, p05, p50, p95))
+    raise RuntimeError(
+        f"Correlation Projection Failed to Converge (Residual {error:.6g})"
+    )
 
-        return pl.DataFrame(
-            rows, schema=["year", "estimand", "p05", "p50", "p95"], orient="row"
-        ).sort("year", "estimand")
+
+def project_kernels(kernels: np.ndarray) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    minimum = np.linalg.eigvalsh(kernels)[:, 0]
+    projected = kernels.astype(float, copy=True)
+    for t in np.flatnonzero(minimum < 0):
+        projected[t] = nearest_correlation(kernels[t])
+    return projected, minimum, np.linalg.norm(projected - kernels, axis=(1, 2))
 
 
 def fit_walk(
@@ -74,16 +67,14 @@ def fit_walk(
     hyper_draws: int = 4096,
 ) -> TwoStageFit:
     """Condition the Scale Walk on a Fitted First Stage."""
-    scales = first_stage.scales
-    prior = WalkPrior(first_stage.years, first_stage.kernels)
-    model = WalkModel(
-        prior,
-        scales["s"].to_numpy(),
-        np.searchsorted(first_stage.years, scales["year"]),
-        np.searchsorted(first_stage.items, scales["item"]),
-        first_stage.covariance,
+    projected, minimum, distances = project_kernels(
+        np.stack([k.corrected for k in first_stage.kernels])
     )
-    return TwoStageFit(first_stage, model.posterior(rng, hyper_draws))
+    prior = WalkPrior(first_stage.years, projected[:-1])
+    model = WalkModel(prior, first_stage.scales)
+    return TwoStageFit(
+        first_stage, model.posterior(rng, hyper_draws), minimum, distances
+    )
 
 
 def fit_two_stage(

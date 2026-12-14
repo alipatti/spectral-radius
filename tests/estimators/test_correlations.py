@@ -7,34 +7,36 @@ from scipy.optimize import brentq, minimize_scalar
 from scipy.special import ndtr
 from scipy.stats import multivariate_normal
 
+from polarization.data.design import prepare_years
 from polarization.data.margins import pairwise_margins
 from polarization.data.simulated import Truth
 from polarization.data.survey import Survey
 from polarization.estimators.correlations import (
     _fit_batch,
-    correlation_array,
     fit_correlations,
+    pair_influences,
 )
 from polarization.estimators.first_stage import FirstStage
 from polarization.estimators.measurement import (
     _blocks,
     pair_derivatives,
-    pair_influences,
-    pair_posterior,
+    pair_likelihood,
+    pair_logp,
 )
+from polarization.estimators.sampling import fit_kernels, sampling_covariance
 from polarization.estimators.thresholds import ThresholdFit
 
 
 def _log_masses(rho: float, a: np.ndarray, b: np.ndarray) -> np.ndarray:
     shape = len(a) + 1, len(b) + 1
     cells = shape[0] * shape[1]
-    values = pair_posterior(
+    values = pair_likelihood(
         np.full(cells, rho),
         np.tile(a, (cells, 1)),
         np.tile(b, (cells, 1)),
         np.eye(cells).reshape(cells, *shape),
     )
-    return values.reshape(shape) - np.log1p(-rho * rho)
+    return values.reshape(shape)
 
 
 @pytest.mark.parametrize("rho", [-0.999, -0.98, -0.45, 0.0, 0.37, 0.97, 0.999])
@@ -59,29 +61,10 @@ def test_rectangle_probabilities(rho: float) -> None:
 def test_recover_correlations(recovery: tuple[Survey, Truth, ThresholdFit]) -> None:
     """Recover Polychoric Correlations With Arbitrary Item Order."""
     survey, truth, fit = recovery
-    frame = fit_correlations(pairwise_margins(survey), fit)
-    assert np.allclose(
-        correlation_array(
-            frame.select("n", "rho", "item_b", "year", "item_a"),
-            truth.items[::-1],
-            truth.years,
-        ),
-        truth.R[:, ::-1, ::-1],
-        atol=0.04,
-    )
-
-
-def test_missing_pair(simulated_survey: Survey, first_stage: FirstStage) -> None:
-    """Keep a Null Estimate for an Unobserved Pair."""
-    margins = pairwise_margins(simulated_survey).filter(
-        ~((pl.col("year") == 2002) & (pl.col("item_b") == "c"))
-    )
-    frame = fit_correlations(margins, first_stage.thresholds)
-    assert frame["rho"].null_count() == 2
-    assert frame.filter(pl.col("rho").is_null())["n"].to_list() == [0, 0]
-    assert np.isnan(
-        correlation_array(frame, ["c", "a"], first_stage.years.tolist())[1, 0, 1]
-    )
+    blocks = fit_correlations(pairwise_margins(survey).reverse(), fit)
+    for block in blocks:
+        t = list(truth.years).index(block.year)
+        assert np.allclose(block.rho, truth.R[t, block.left, block.right], atol=0.04)
 
 
 @pytest.mark.parametrize(
@@ -224,11 +207,11 @@ def test_binary_derivatives(rho: float, a: float, b: float) -> None:
         np.testing.assert_allclose(observed[4, :2, :2], expected, rtol=2e-6)
         np.testing.assert_allclose(
             info[:4],
-            prior - (curvature.T if transpose else curvature).ravel(),
+            -(curvature.T if transpose else curvature).ravel(),
             rtol=2e-6,
         )
         np.testing.assert_allclose(
-            observed[4, :2, :2] / info[4], expected / information, rtol=2e-6
+            observed[4, :2, :2] / (info[4] + prior), expected / information, rtol=2e-6
         )
 
 
@@ -265,3 +248,36 @@ def test_underflow_cell_influence() -> None:
     influence = pair_influences(np.array([0.995]), cut, -cut, counts)
     # conditional-normal integration scaled by the finite corner density
     assert influence[0][0, 1, 0] == pytest.approx(-0.00250077810528, rel=1e-7)
+
+
+@jax.enable_x64()
+def test_reverse_gradient_of_tail_log_mass() -> None:
+    """Match Forward and Reverse Gradients in a Padded Discordant Tail."""
+
+    def objective(r, a, b):
+        return pair_logp(r, a, b, True)[0, 1, 0]
+
+    cut = np.array([[2.0, np.inf]])
+    args = np.array([0.995]), cut, np.array([[-2.0, np.inf]])
+    for actual, expected in zip(
+        jax.jit(jax.grad(objective, (0, 1, 2)))(*args),
+        jax.jit(jax.jacfwd(objective, (0, 1, 2)))(*args),
+        strict=True,
+    ):
+        np.testing.assert_allclose(actual, expected, rtol=1e-10)
+
+
+def test_missing_pair(simulated_survey: Survey, first_stage: FirstStage) -> None:
+    """Keep Unobserved Pair Coordinates When Fitting a Subset of the Margins."""
+    designs = prepare_years(simulated_survey)
+    margins = pairwise_margins(designs).filter(
+        ~((pl.col("year") == 2002) & (pl.col("item_b") == "c"))
+    )
+    blocks = fit_correlations(margins, first_stage.thresholds)
+    _, cuts = sampling_covariance(first_stage.thresholds, designs)
+    kernel = fit_kernels(designs, cuts, list(reversed(blocks)))[1]
+    assert np.isnan(kernel.rho).tolist() == [False, True, True]
+    np.testing.assert_allclose(
+        kernel.influences[:, 0], first_stage.kernels[1].influences[:, 0]
+    )
+    assert np.all(kernel.influences[:, 1:] == 0)

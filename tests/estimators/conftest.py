@@ -3,6 +3,7 @@ from collections.abc import Callable
 import numpy as np
 import pytest
 
+from polarization.data.design import prepare_years
 from polarization.data.simulated import (
     SimulationConfig,
     Truth,
@@ -12,8 +13,6 @@ from polarization.data.simulated import (
 )
 from polarization.data.survey import Survey
 from polarization.estimators.sampling import (
-    annual_clusters,
-    cluster_membership,
     sampling_covariance,
 )
 from polarization.estimators.thresholds import (
@@ -60,13 +59,8 @@ def monte_carlo(
         sample = simulate_responses(truth, config, rng)
         survey = duplicate_within_psu(sample)
         fit = fit_thresholds(survey)
-        sampling = sampling_covariance(
-            survey, fit, annual_clusters(cluster_membership(survey))
-        )
-        scales = sampling.index.join(
-            fit.scales, on=["year", "item"], validate="1:1", maintain_order="left"
-        )["s"]
-        errors.append(scales.to_numpy() - truth.s[1:].ravel())
+        sampling, _ = sampling_covariance(fit, prepare_years(survey))
+        errors.append(sampling.values - truth.s[1:].ravel())
         variances.append(sampling.covariance)
 
     return np.stack(errors), np.stack(variances)

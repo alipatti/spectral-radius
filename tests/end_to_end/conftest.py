@@ -4,6 +4,7 @@ import pytest
 
 from polarization.data.simulated import SimulationConfig, simulate
 from polarization.estimators.two_stage import fit_two_stage
+from polarization.reporting import estimand_quantiles, hyperparameter_summary
 
 
 @pytest.fixture(scope="module")
@@ -30,8 +31,8 @@ def replications() -> pl.DataFrame:
         )
         binary = [items[name] == 2 for name in truth.items]
         covered = (lower <= truth.s[1:]) & (truth.s[1:] <= upper)
-        summary = fit.summaries(rng, 2000)
-        means = fit.hyperparameters.summaries()["mean"]
+        summary = estimand_quantiles(fit, rng, 2000)
+        means = hyperparameter_summary(fit.posterior.hyperparameters)["mean"]
         intervals = summary.filter(pl.col("estimand") == "squared_norm")
         scale = np.exp(truth.s / 2)
         sigma = scale[:, :, None] * truth.R * scale[:, None, :]

@@ -1,27 +1,20 @@
 from collections.abc import Callable
+from dataclasses import replace
 
 import numpy as np
 import polars as pl
 import pytest
 from scipy.special import ndtr, ndtri
 
-from polarization.data.margins import pairwise_margins
+from polarization.data.design import stratified_totals
 from polarization.data.simulated import (
     SimulationConfig,
     draw_parameters,
     simulate_responses,
 )
 from polarization.data.survey import Survey
-from polarization.estimators.correlations import fit_correlations
 from polarization.estimators.first_stage import FirstStage, fit_first_stage
 from polarization.estimators.measurement import MIN_CUTS, item_derivatives, pad_to
-from polarization.estimators.sampling import (
-    annual_clusters,
-    cluster_membership,
-    correlation_influences,
-    sampling_covariance,
-    stratified_totals,
-)
 
 
 @pytest.mark.slow
@@ -78,12 +71,12 @@ def test_correlation_variance_calibration(
     for _ in range(160):
         sample = simulate_responses(truth, config, rng)
         stage = fit_first_stage(duplicate_within_psu(sample))
-        rho.append(stage.correlations[:, a, b])
-        variance.append(
-            np.stack([(z**2).sum(axis=0) for z in stage.cluster_influences])
+        rho.append(np.stack([k.rho for k in stage.kernels]))
+        variance.append(np.stack([k.variance for k in stage.kernels]))
+        covariance.append(
+            [k.influences[:, 0] @ k.influences[:, 1] for k in stage.kernels]
         )
-        covariance.append([z[:, 0] @ z[:, 1] for z in stage.cluster_influences])
-        kernels.append(stage.kernels[:, a, b])
+        kernels.append(np.stack([k.corrected[a, b] for k in stage.kernels]))
 
     centered = rho - np.mean(rho, axis=0)
     correction = len(rho) / (len(rho) - 1)
@@ -103,19 +96,16 @@ def test_correlation_variance_calibration(
 def test_pair_influence_alignment(
     simulated_survey: Survey, first_stage: FirstStage
 ) -> None:
-    """Preserve Pair Identity With Permuted Items and an Omitted Pair."""
+    """Preserve Pair Influences With Reordered Item and Response Rows."""
     survey = simulated_survey
-    years = [int(first_stage.years[0])]
-    pairs = fit_correlations(pairwise_margins(survey), first_stage.thresholds)
-    people = annual_clusters(cluster_membership(survey))
-    cuts = sampling_covariance(survey, first_stage.thresholds, people).cuts
-    full = correlation_influences(survey, people, cuts, pairs, ("a", "b", "c"), years)
-    subset = pairs.filter(pl.col("item_b") == "c").reverse()
-    reordered = correlation_influences(
-        survey, people, cuts, subset, ("c", "a", "b"), years
+
+    shuffled = replace(
+        survey, items=survey.items.reverse(), responses=survey.responses.reverse()
     )
-    np.testing.assert_allclose(reordered[0][:, :2], full[0][:, [1, 2]])
-    assert np.all(reordered[0][:, 2] == 0)
+    for actual, expected in zip(
+        fit_first_stage(shuffled).kernels, first_stage.kernels, strict=True
+    ):
+        np.testing.assert_allclose(actual.influences, expected.influences, atol=1e-8)
 
 
 def test_scale_sandwich_observed_information() -> None:
@@ -202,9 +192,11 @@ def test_sandwich_matches_cluster_perturbations(
 
     # every post-base log variance subtracts its own log width from the same base width
     expected = annual_variance[0] + np.diag(annual_variance[1:])
-    indices = np.flatnonzero(first_stage.scales["item"].to_numpy() == "a")
+    indices = np.flatnonzero(
+        first_stage.scales.item_index == first_stage.items.index("a")
+    )
     np.testing.assert_allclose(
-        first_stage.covariance[np.ix_(indices, indices)], expected, rtol=1e-7
+        first_stage.scales.covariance[np.ix_(indices, indices)], expected, rtol=1e-7
     )
 
 
@@ -261,7 +253,7 @@ def test_refitted_binary_correlation_variance() -> None:
         ]
     )
     expected = n / (n - 1) * (counts @ derivative**2)
-    assert (stage.cluster_influences[0] ** 2).sum() == pytest.approx(expected, rel=2e-6)
+    assert (stage.kernels[0].influences ** 2).sum() == pytest.approx(expected, rel=2e-6)
 
 
 def test_other_year_cut_uncertainty(simulated_survey: Survey) -> None:
@@ -297,9 +289,7 @@ def test_other_year_cut_uncertainty(simulated_survey: Survey) -> None:
 
     fitted = fit(0.0)
     step = 0.01
-    numeric = (fit(step).correlations[0, 0, 1] - fit(-step).correlations[0, 0, 1]) / (
-        2 * step
-    )
-    other = fitted.cluster_influences[0][2:, 0]
+    numeric = (fit(step).kernels[0].rho[0] - fit(-step).kernels[0].rho[0]) / (2 * step)
+    other = fitted.kernels[0].influences[2:, 0]
     assert abs(numeric) > 1e-5
     assert np.linalg.norm(other) == pytest.approx(abs(numeric), rel=0.002, abs=5e-6)

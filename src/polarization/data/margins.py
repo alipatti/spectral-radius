@@ -2,6 +2,7 @@ import dataframely as dy
 import numpy as np
 import polars as pl
 
+from polarization.data.design import SurveyYear, prepare_years
 from polarization.data.survey import Survey
 
 
@@ -27,69 +28,57 @@ class PairwiseMargins(dy.Schema):
         return pl.col("item_a") < pl.col("item_b")
 
 
-def _weighted_responses(survey: Survey) -> pl.DataFrame:
-    return survey.responses.select("year", "respondent_id", "item", "response").join(
-        survey.normalized_respondents().select("year", "respondent_id", "weight"),
-        on=["year", "respondent_id"],
-        validate="m:1",
-    )
-
-
-def _counts(cells: pl.LazyFrame, keys: list[str]) -> pl.DataFrame:
-    return (
-        cells.group_by(keys)
-        .agg(n=pl.len().cast(pl.Int64), weight=pl.col("weight").sum())
-        .sort(keys)
-        .collect()
-    )
-
-
-def univariate_margins(survey: Survey) -> pl.DataFrame:
+def univariate_margins(survey: Survey | dict[int, SurveyYear]) -> pl.DataFrame:
     """Count Observed Item Responses With Year-Normalized Weights."""
-    return _counts(_weighted_responses(survey).lazy(), ["year", "item", "response"])
-
-
-def pairwise_margins(survey: Survey) -> pl.DataFrame:
-    """Count Joint Responses Once per Unordered Item Pair."""
-    keys = ["year", "item_a", "item_b", "response_a", "response_b"]
     results = []
-
-    for year in _weighted_responses(survey).partition_by("year"):
-        cells = year.select("item", "response").unique().sort("item", "response")
-        columns = (
-            year.select("item", "response")
-            .join(
-                cells.with_row_index("column"),
-                on=["item", "response"],
-                validate="m:1",
-                maintain_order="left",
-            )["column"]
-            .to_numpy()
-        )
-        people, first, rows = np.unique(
-            year["respondent_id"].to_numpy(), return_index=True, return_inverse=True
-        )
-        weights = year["weight"].to_numpy()[first]
-        indicators = np.zeros((len(people), cells.height))
-        indicators[rows, columns] = 1
-        counts = indicators.T @ indicators
-        weighted = indicators.T @ (weights[:, None] * indicators)
-
-        # different categories of the same item never co-occur.
-        a, b = np.nonzero(np.triu(counts, k=1))
+    schema = UnivariateMargins.create_empty().schema
+    for year, design in prepare_years(survey).items():
+        counts = design.indicators.sum(axis=0)
+        columns = np.flatnonzero(counts)
+        item = np.searchsorted(design.offsets[1:], columns, side="right")
+        weights = design.indicators.T @ design.weights
         results.append(
             pl.DataFrame(
                 {
-                    "item_a": cells["item"].gather(a),
-                    "item_b": cells["item"].gather(b),
-                    "response_a": cells["response"].gather(a),
-                    "response_b": cells["response"].gather(b),
+                    "year": np.full(len(columns), year),
+                    "item": design.items[item].tolist(),
+                    "response": columns - design.offsets[item] + 1,
+                    "n": counts[columns].astype(np.int64),
+                    "weight": weights[columns],
+                },
+                schema=schema,
+            )
+        )
+    return pl.concat(results) if results else UnivariateMargins.create_empty()
+
+
+def pairwise_margins(survey: Survey | dict[int, SurveyYear]) -> pl.DataFrame:
+    """Count Joint Responses Once per Unordered Item Pair."""
+    results = []
+    for year, design in prepare_years(survey).items():
+        indicators = design.indicators.toarray()
+        counts = indicators.T @ indicators
+        weighted = indicators.T @ (design.weights[:, None] * indicators)
+        a, b = np.nonzero(np.triu(counts, k=1))
+        left, right = (
+            np.searchsorted(design.offsets[1:], c, side="right") for c in (a, b)
+        )
+        results.append(
+            pl.DataFrame(
+                {
+                    "year": np.full(len(a), year, dtype=np.int64),
+                    "item_a": design.items[left].tolist(),
+                    "item_b": design.items[right].tolist(),
+                    "response_a": a - design.offsets[left] + 1,
+                    "response_b": b - design.offsets[right] + 1,
                     "n": counts[a, b].astype(np.int64),
                     "weight": weighted[a, b],
-                }
+                },
+                schema=PairwiseMargins.create_empty().schema,
             )
-            .with_columns(year=pl.lit(year["year"][0], pl.Int64))
-            .select(*keys, "n", "weight")
         )
-
-    return pl.concat(results).sort(keys) if results else PairwiseMargins.create_empty()
+    return (
+        pl.concat(results).sort("year", "item_a", "item_b", "response_a", "response_b")
+        if results
+        else PairwiseMargins.create_empty()
+    )

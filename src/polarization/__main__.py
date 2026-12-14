@@ -1,10 +1,14 @@
 from pathlib import Path
 
 import numpy as np
-import polars as pl
 
 from polarization.data.gss import load_gss
 from polarization.estimators.two_stage import fit_two_stage
+from polarization.reporting import (
+    estimand_quantiles,
+    hyperparameter_summary,
+    kernel_diagnostics,
+)
 
 
 def main() -> None:
@@ -14,18 +18,11 @@ def main() -> None:
     stage = fit.first_stage
     output = Path("output")
     output.mkdir(exist_ok=True)
-    fit.summaries(rng).write_csv(output / "estimands.csv")
+    estimand_quantiles(fit, rng).write_csv(output / "estimands.csv")
     stage.thresholds.invariance.write_csv(output / "invariance.csv")
     stage.thresholds.scales.write_csv(output / "scales.csv")
-    pl.DataFrame(
-        {
-            "year": stage.years,
-            "minimum_eigenvalue": fit.min_eigenvalues,
-            "projection_distance": fit.projection_distances,
-        }
-    ).write_csv(output / "kernels.csv")
-    hyper = fit.hyperparameters
-    hyper.summaries().with_columns(ess=pl.lit(hyper.ess)).write_csv(
+    kernel_diagnostics(fit).write_csv(output / "kernels.csv")
+    hyperparameter_summary(fit.posterior.hyperparameters).write_csv(
         output / "hyperparameters.csv"
     )
 
