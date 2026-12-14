@@ -2,7 +2,7 @@
 __pycache__/
 /data
 /output/
-paper/generated/
+paper/latex/generated/
 .gabriel/
 
 # output
