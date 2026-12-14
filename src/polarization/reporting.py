@@ -102,15 +102,3 @@ def scale_table(fits: dict[str, ItemFit]) -> pl.DataFrame:
         .fill_nan(None)
         .sort("year", "item")
     )
-
-
-def invariance_table(fits: dict[str, ItemFit]) -> pl.DataFrame:
-    """Label Invariance Deviances and Degrees of Freedom."""
-    rows = [
-        (item, fit.deviance, fit.df) for item, fit in fits.items() if fit.a.shape[1] > 2
-    ]
-    return pl.DataFrame(
-        rows,
-        schema={"item": pl.String, "deviance": pl.Float64, "df": pl.Int64},
-        orient="row",
-    )

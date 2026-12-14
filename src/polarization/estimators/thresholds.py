@@ -32,8 +32,6 @@ class ItemFit:
     a: np.ndarray
     location: np.ndarray
     log_scale: np.ndarray
-    deviance: float
-    df: int
 
     def anchored_parameters(self) -> np.ndarray:
         """Express Identified Locations and Log Scales Relative to the Base Year."""
@@ -88,7 +86,6 @@ def _fit_item(counts: np.ndarray, years: np.ndarray) -> ItemFit:
     categories = np.arange(counts.shape[1])
     a = inverse_margin(counts)
     location = log_scale = np.empty(0)
-    deviance, df = 0.0, 0
 
     while len(regular):
         observed = counts[np.ix_(regular, categories)] > 0
@@ -104,8 +101,7 @@ def _fit_item(counts: np.ndarray, years: np.ndarray) -> ItemFit:
 
         if keep.all():
             reduced = counts[np.ix_(regular, categories)]
-            fitted, location, log_scale, deviance = fit_item_parameters(reduced)
-            df = (len(regular) - 1) * (len(categories) - 3)
+            fitted, location, log_scale = fit_item_parameters(reduced)
             extended = np.pad(
                 fitted, ((0, 0), (1, 1)), constant_values=(-np.inf, np.inf)
             )
@@ -115,9 +111,7 @@ def _fit_item(counts: np.ndarray, years: np.ndarray) -> ItemFit:
             break
         regular = regular[keep]
 
-    return ItemFit(
-        years, counts, categories, regular, a, location, log_scale, deviance, df
-    )
+    return ItemFit(years, counts, categories, regular, a, location, log_scale)
 
 
 def fit_thresholds(years: tuple[SurveyYear, ...]) -> dict[str, ItemFit]:

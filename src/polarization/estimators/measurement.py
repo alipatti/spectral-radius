@@ -10,7 +10,7 @@ import jax.scipy.special as sp
 import numpy as np
 from jax import Array, lax
 from scipy.optimize import minimize
-from scipy.special import ndtri, xlogy
+from scipy.special import ndtri
 
 __all__ = ["item_logp", "pair_logp"]
 
@@ -400,11 +400,11 @@ def pair_derivatives(
 
 def fit_item_parameters(
     counts: np.ndarray,
-) -> tuple[np.ndarray, np.ndarray, np.ndarray, float]:
+) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
     cuts = counts.shape[1] - 1
 
     if cuts == 2 or len(counts) == 1:
-        return *margin_parameters(counts), 0.0
+        return margin_parameters(counts)
 
     initial, mu, s = margin_parameters(counts + 0.5)
     tau = initial[0]
@@ -438,11 +438,9 @@ def fit_item_parameters(
     tau = tau + step[:cuts]
     mu[1:] += step[cuts::2]
     s[1:] += step[cuts + 1 :: 2]
-    value, score = item_objective(pack(tau, mu, s), *args)
+    _, score = item_objective(pack(tau, mu, s), *args)
 
     if not np.max(np.abs(score)) < 1e-9:
         raise RuntimeError(f"Invariance Score Did Not Converge: {result.message}")
 
-    sat = xlogy(counts, counts / counts.sum(axis=1, keepdims=True)).sum()
-    deviance = max(0.0, 2 * (sat + float(value) * counts.sum()))
-    return np.asarray(standardized_cuts(tau, mu[:, None], s[:, None])), mu, s, deviance
+    return np.asarray(standardized_cuts(tau, mu[:, None], s[:, None])), mu, s

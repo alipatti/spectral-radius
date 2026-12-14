@@ -3,10 +3,9 @@ import numpy as np
 import polars as pl
 import pytest
 from scipy.optimize import approx_fprime
-from scipy.special import log_ndtr, ndtr
+from scipy.special import log_ndtr
 
 from polarization.data.simulated import Truth
-from polarization.data.survey import Survey
 from polarization.estimators.first_stage import FirstStage
 from polarization.estimators.measurement import (
     item_derivatives,
@@ -15,7 +14,7 @@ from polarization.estimators.measurement import (
     item_system,
 )
 from polarization.estimators.thresholds import _fit_item
-from polarization.reporting import cut_table, invariance_table, scale_table
+from polarization.reporting import cut_table, scale_table
 
 
 @jax.enable_x64()
@@ -76,13 +75,6 @@ def test_recover_location_scale(
     assert np.allclose(observed, expected, atol=0.045)
 
 
-def test_invariance_effective_dimensions() -> None:
-    """Exclude Empty Years and Globally Empty Categories From Restrictions."""
-    counts = np.array([[3, 0, 6, 4, 7], [0, 0, 0, 0, 0], [8, 0, 5, 9, 2]])
-    df = _fit_item(counts, np.arange(len(counts))).df
-    assert df == 1
-
-
 def test_empty_category() -> None:
     """Pool an Empty Intermediate Category Across Years Under Invariance."""
     counts = np.array([[15.0, 18.0, 12.0, 10.0], [21.0, 0.0, 14.0, 13.0]])
@@ -100,35 +92,6 @@ def test_boundary_year() -> None:
     _, s = fit.anchored_parameters().T
     assert np.array_equal(a[1], [0.0, 0.0])
     assert np.isnan(s[1])
-
-
-def test_invariance_deviance(simulated_survey: Survey, first_stage: FirstStage) -> None:
-    """Compare the Restricted and Saturated Weighted Log Likelihoods."""
-    fit = first_stage.thresholds
-
-    n = (
-        simulated_survey.responses.join(
-            simulated_survey.normalized_respondents(),
-            on=["year", "respondent_id"],
-            validate="m:1",
-        )
-        .group_by("year", "item", "response")
-        .agg(pl.col("weight").sum())
-        .filter(item="b")
-        .sort("year", "response")["weight"]
-        .to_numpy()
-        .reshape(4, 4)
-    )
-    a = cut_table(fit).filter(item="b")["a"].to_numpy().reshape(4, 3)
-    probabilities = np.diff(
-        np.pad(ndtr(a), ((0, 0), (1, 1)), constant_values=(0, 1)), axis=1
-    )
-    expected = (
-        2 * (n * np.log((n / n.sum(axis=1, keepdims=True)) / probabilities)).sum()
-    )
-    assert invariance_table(fit).select("deviance", "df").row(0) == pytest.approx(
-        (expected, 3)
-    )
 
 
 def test_narrow_interval() -> None:
