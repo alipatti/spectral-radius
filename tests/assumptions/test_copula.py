@@ -6,7 +6,7 @@ import pytest
 from scipy.special import ndtr, stdtrit
 from scipy.stats import binom, kstest
 
-from polarization.data.simulated import SimulationConfig, simulate
+from polarization.data.simulated import CLUSTERED, SimulationConfig, simulate
 from polarization.data.survey import Survey
 from polarization.diagnostics import rejection_summary
 from polarization.diagnostics.copula import copula_checks
@@ -28,7 +28,7 @@ def _simulated_p_values(
                 years=(2000,),
                 items={"a": 4, "b": 5},
                 respondents_per_year=2400,
-                clustered=True,
+                design=CLUSTERED,
                 seed=seed,
             )
         )

@@ -8,6 +8,7 @@ from scipy.special import ndtr, ndtri
 
 from polarization.data.design import stratified_totals
 from polarization.data.simulated import (
+    CLUSTERED,
     SimulationConfig,
     draw_parameters,
     simulate_responses,
@@ -60,7 +61,7 @@ def test_correlation_variance_calibration(
         {"a": 2, "b": 3, "c": 4},
         (800, 1200, 1800),
         missing_rate=0.15,
-        clustered=True,
+        design=CLUSTERED,
         seed=33,
     )
     truth = draw_parameters(config)

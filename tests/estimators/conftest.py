@@ -5,6 +5,7 @@ import pytest
 
 from polarization.data.design import prepare_years
 from polarization.data.simulated import (
+    CLUSTERED,
     SimulationConfig,
     Truth,
     draw_parameters,
@@ -25,7 +26,7 @@ def recovery() -> tuple[FirstStage, Truth]:
             (1, 3, 6),
             {"a": 2, "b": 3, "c": 5},
             25000,
-            clustered=True,
+            design=CLUSTERED,
             missing_rate=0.15,
             seed=19,
         )
@@ -44,7 +45,7 @@ def monte_carlo(
         {"a": 3, "b": 4},
         n,
         missing_rate=0.1,
-        clustered=True,
+        design=CLUSTERED,
         seed=33,
     )
     truth = draw_parameters(config)

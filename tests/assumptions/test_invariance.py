@@ -25,6 +25,7 @@ import pytest
 from scipy.stats import binom, kstest
 
 from polarization.data.simulated import (
+    CLUSTERED,
     SimulationConfig,
     draw_parameters,
     simulate_responses,
@@ -64,7 +65,7 @@ def _drifted_survey(seed: int, drift: Drift) -> Survey:
         items={"a": 5},
         respondents_per_year=2400,
         missing_rate=0.1,
-        clustered=True,
+        design=CLUSTERED,
         seed=seed,
     )
     truth = draw_parameters(config)

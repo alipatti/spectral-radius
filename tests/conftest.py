@@ -8,7 +8,7 @@ from polarization.data.anes import load_anes
 from polarization.data.anes.download import DIGESTS
 from polarization.data.gss import load_gss
 from polarization.data.gss.download import REQUIRED_COLUMNS
-from polarization.data.simulated import SimulationConfig, simulate
+from polarization.data.simulated import CLUSTERED, SimulationConfig, simulate
 from polarization.data.survey import Survey
 from polarization.estimators.first_stage import FirstStage, fit_first_stage
 
@@ -21,7 +21,8 @@ def simulated_survey() -> Survey:
         items={"c": 2, "a": 3, "b": 4},
         respondents_per_year=400,
         missing_rate=0.1,
-        clustered=True,
+        design=CLUSTERED,
+        party_missing_rate=0.02,
     )
     return simulate(config)[0]
 
