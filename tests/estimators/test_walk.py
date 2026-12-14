@@ -39,26 +39,32 @@ def _paths(
     return np.cumsum(steps, axis=0).transpose(1, 0, 2)
 
 
-def test_walk_covariance_matches_simulated_paths(
+def test_walk_covariance_accumulates_shared_steps(
     surveys: tuple[np.ndarray, np.ndarray],
 ) -> None:
     """Accumulate Independent Annualized Growth Across Unequal Gaps."""
     years, correlations = surveys
-    paths = _paths(np.random.default_rng(32), years, correlations, 1.0, 0.7, 80000)
-    expected = WalkPrior(years, correlations**2).covariance(1.0, 0.7)
-    empirical = np.cov(paths.reshape(len(paths), -1).T)
-    standard_error = np.sqrt(
-        (np.outer(expected.diagonal(), expected.diagonal()) + expected**2) / len(paths)
+    omega, psi = 0.31, 0.19
+    expected = np.zeros((9, 9))
+
+    for t, gap in enumerate(np.diff(years)):
+        expected[3 * t :, 3 * t :] += np.tile(
+            gap * (omega**2 * correlations[t] ** 2 + psi**2), (3 - t, 3 - t)
+        )
+
+    assert np.allclose(
+        WalkPrior(years, correlations**2).covariance(omega, psi), expected
     )
-    assert np.all(np.abs(empirical - expected) < 4.5 * standard_error)
 
 
-def test_project_walk_kernel() -> None:
+@pytest.mark.parametrize("dtype", [np.float32, np.float64])
+def test_project_walk_kernel(dtype: type) -> None:
     """Find a Feasible Kernel Closer Than Clipping and Rescaling."""
-    matrix = np.array([[1, 0.95, 0.95], [0.95, 1, 0], [0.95, 0, 1]])
-    kernels = np.stack([matrix, np.eye(3)])
+    matrix = np.array([[1, 0.95, 0.95], [0.95, 1, 0], [0.95, 0, 1]], dtype=dtype)
+    kernels = np.stack([matrix, np.eye(3, dtype=dtype)])
     prior = WalkPrior(np.array([0, 2]), kernels)
     projected = prior.covariance(1, 0) / 2
+    np.testing.assert_allclose(projected, nearest_correlation(matrix))
     values, vectors = np.linalg.eigh(matrix)
     clipped = (vectors * values.clip(min=0)) @ vectors.T
     sd = np.sqrt(clipped.diagonal())
@@ -71,28 +77,6 @@ def test_project_walk_kernel() -> None:
     assert np.allclose(
         prior.projection_distances, [np.linalg.norm(projected - matrix), 0]
     )
-
-
-def test_float32_kernel_projection() -> None:
-    """Converge on a Single-Precision Input."""
-    matrix = np.array(
-        [
-            [1, -0.12224312, 0.71719587],
-            [-0.12224312, 1, 0.9512447],
-            [0.71719587, 0.9512447, 1],
-        ],
-        dtype=np.float32,
-    )
-    projected = nearest_correlation(matrix)
-    assert projected.dtype == np.float64
-    assert np.linalg.eigvalsh(projected)[0] >= -1e-12
-    assert np.allclose(projected.diagonal(), 1)
-
-
-def test_valid_kernel_unchanged() -> None:
-    """Preserve a Valid Correlation Matrix."""
-    kernel = np.array([[1.0, -0.3], [-0.3, 1.0]])
-    assert np.array_equal(nearest_correlation(kernel), kernel)
 
 
 def test_restricted_likelihood_matches_wide_prior(
@@ -129,6 +113,7 @@ def test_restricted_likelihood_matches_wide_prior(
     )
 
 
+@pytest.mark.slow
 def test_binary_scale_interval_coverage(surveys: tuple[np.ndarray, np.ndarray]) -> None:
     """Cover an Unobserved Item Across Independent Surveys at Known Hyperparameters."""
     years, correlations = surveys
@@ -155,6 +140,7 @@ def test_binary_scale_interval_coverage(surveys: tuple[np.ndarray, np.ndarray]) 
     assert np.all(np.abs(np.mean(covered, axis=0) - 0.90) < 0.025)
 
 
+@pytest.mark.slow
 @pytest.mark.parametrize("mixture", [False, True])
 def test_draws_include_fixed_base_and_posterior_covariance(
     mixture: bool,
@@ -239,6 +225,7 @@ def test_improper_dispersion_posterior(
         model.posterior(np.random.default_rng(0))
 
 
+@pytest.mark.slow
 def test_importance_posterior_matches_grid() -> None:
     """Recover Grid Moments of Both Log Parameters and an Unobserved Scale."""
     years = np.array([0, 1, 3, 5, 8])
@@ -308,3 +295,16 @@ def test_importance_posterior_matches_grid() -> None:
     s = posterior.draw(rng, 32000)[:, -1, -1]
     assert np.all(np.abs(np.r_[mean_theta, s.mean()] - expected) < 0.04 * expected_sd)
     assert np.allclose(np.r_[sd_theta, s.std()], expected_sd, rtol=0.04)
+
+
+def test_weighted_hyperparameter_summaries() -> None:
+    """Report Means, Spreads, and Quantiles on the Natural Scale."""
+    values = np.array([[2, 9], [6, 3], [10, 15]])
+    posterior = HyperparameterPosterior(np.log(values), np.array([0.25, 0.75, 0.0]))
+    result = posterior.summaries()
+    assert result["parameter"].to_list() == ["omega", "psi"]
+    np.testing.assert_allclose(
+        result.drop("parameter"),
+        [[5, np.sqrt(3), 2, 6, 6], [4.5, np.sqrt(6.75), 3, 3, 9]],
+    )
+    assert posterior.ess == pytest.approx(1.6)

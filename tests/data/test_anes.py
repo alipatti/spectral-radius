@@ -3,12 +3,13 @@ from pathlib import Path
 import polars as pl
 import pytest
 
-from polarization.data.anes import load_anes, recode_anes
-from polarization.data.anes.download import COLUMNS, cached_subset
+from polarization.data.anes import recode_anes
+from polarization.data.anes.download import cached_subset
 from polarization.data.anes.items import MODERN
+from polarization.data.survey import Survey
 
 
-@pytest.fixture
+@pytest.fixture(scope="module")
 def raw() -> pl.DataFrame:
     return pl.DataFrame(
         {
@@ -24,7 +25,7 @@ def raw() -> pl.DataFrame:
     )
 
 
-@pytest.fixture
+@pytest.fixture(scope="module")
 def modern() -> dict[int, pl.DataFrame]:
     return {
         2020: pl.DataFrame(
@@ -40,11 +41,14 @@ def modern() -> dict[int, pl.DataFrame]:
     }
 
 
-def test_cross_sections(raw: pl.DataFrame, modern: dict[int, pl.DataFrame]) -> None:
+@pytest.fixture(scope="module")
+def recoded(raw: pl.DataFrame, modern: dict[int, pl.DataFrame]) -> Survey:
+    return recode_anes(raw, modern)
+
+
+def test_cross_sections(recoded: Survey) -> None:
     """Retain Only Fresh Cases With the Matching Design."""
-    assert recode_anes(raw, modern).respondents.sort(
-        "year", "respondent_id"
-    ).rows() == [
+    assert recoded.respondents.sort("year", "respondent_id").rows() == [
         (1992, 1, 2.0, None, None, "mode=0|form=1"),
         (1992, 3, 2.0, None, None, "mode=2"),
         (2020, 2, 3.0, "2", "1", "sample=4|pre=3"),
@@ -52,17 +56,16 @@ def test_cross_sections(raw: pl.DataFrame, modern: dict[int, pl.DataFrame]) -> N
     ]
 
 
-def test_fielding(raw: pl.DataFrame, modern: dict[int, pl.DataFrame]) -> None:
+def test_fielding(recoded: Survey) -> None:
     """Keep Fielded Items With No Substantive Answers."""
-    survey = recode_anes(raw, modern)
     health = (pl.col("year") == 1992) & (pl.col("item") == "VCF0806")
-    assert survey.items.filter(health).height == 1
-    assert survey.responses.filter(health).is_empty()
+    assert recoded.items.filter(health).height == 1
+    assert recoded.responses.filter(health).is_empty()
 
 
-def test_adoption_codes(raw: pl.DataFrame, modern: dict[int, pl.DataFrame]) -> None:
+def test_adoption_codes(recoded: Survey) -> None:
     """Map Both Release-Specific Codes for Opposition to Adoption."""
-    responses = recode_anes(raw, modern).responses
+    responses = recoded.responses
     assert responses.filter(pl.col("item") == "VCF0878").sort("year").select(
         "year", "response"
     ).rows() == [(1992, 2), (2020, 2), (2024, 2)]
@@ -77,14 +80,8 @@ def test_corrupt_cache(tmp_path: Path) -> None:
 
 
 @pytest.mark.slow
-def test_cached_release() -> None:
-    """Load the Complete Cached Release Without Network Access."""
-    cache = Path("data/anes")
-
-    if not all((cache / f"{study}.csv").is_file() for study in COLUMNS):
-        pytest.skip("ANES Subsets Are Not Cached")
-
-    survey = load_anes(cache)
-    assert survey.respondents.filter(pl.col("year") == 2020).height == 5441
-    assert survey.respondents.filter(pl.col("year") == 2024).height == 3350
-    assert survey.balanced(2004).items["item"].n_unique() == 24
+def test_cached_release(anes_panel: Survey) -> None:
+    """Load the Modern Fresh Cross-Sections and Balanced Item Panel."""
+    assert anes_panel.respondents.filter(year=2020).height == 5441
+    assert anes_panel.respondents.filter(year=2024).height == 3350
+    assert anes_panel.items["item"].n_unique() == 24

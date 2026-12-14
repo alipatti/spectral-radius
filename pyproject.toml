@@ -29,5 +29,8 @@ build-backend = "hatchling.build"
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
-markers = ["slow: monte carlo checks that take more than a few seconds"]
-addopts = "-m 'not slow'"
+markers = [
+    "slow: Monte Carlo and cached-release integration checks",
+    "assumptions: survey assumption diagnostics and their simulation calibration",
+]
+addopts = "-m 'not slow and not assumptions'"

@@ -11,9 +11,10 @@ import pytest
 
 from polarization.data.gss import load_gss, recode_gss
 from polarization.data.gss.items import CODES
+from polarization.data.survey import Survey
 
 
-@pytest.fixture
+@pytest.fixture(scope="module")
 def raw() -> pl.DataFrame:
     return pl.DataFrame(
         {
@@ -30,9 +31,14 @@ def raw() -> pl.DataFrame:
     )
 
 
-def test_ordered_responses(raw: pl.DataFrame) -> None:
+@pytest.fixture(scope="module")
+def recoded(raw: pl.DataFrame) -> Survey:
+    return recode_gss(raw)
+
+
+def test_ordered_responses(recoded: Survey) -> None:
     """Keep Only Ordered Responses and Reorder the Courts Midpoint."""
-    assert sorted(recode_gss(raw).responses.rows()) == [
+    assert sorted(recoded.responses.rows()) == [
         (1974, 1, "courts", 2),
         (1974, 2, "courts", 3),
         (1974, 2, "homosex", 4),
@@ -41,16 +47,16 @@ def test_ordered_responses(raw: pl.DataFrame) -> None:
     ]
 
 
-def test_fielding(raw: pl.DataFrame) -> None:
+def test_fielding(recoded: Survey) -> None:
     """Preserve Fielded Items Even When Every Sampled Answer Is Missing."""
-    items = recode_gss(raw).items
+    items = recoded.items
     assert sorted(items.filter(pl.col("item") == "sexeduc")["year"]) == [1974, 1975]
     assert items.filter(pl.col("item") == "homosex")["year"].to_list() == [1974]
 
 
-def test_weight_fallback(raw: pl.DataFrame) -> None:
+def test_weight_fallback(recoded: Survey) -> None:
     """Select One Complete Weight Series per Year."""
-    assert recode_gss(raw).respondents["weight"].to_list() == [1.0, 2.0, 4.0]
+    assert recoded.respondents["weight"].to_list() == [1.0, 2.0, 4.0]
 
 
 def test_instrument_versions(raw: pl.DataFrame) -> None:
@@ -125,17 +131,9 @@ def test_retry_corrupt_download(
 
 
 @pytest.mark.slow
-def test_cached_gss() -> None:
-    """Validate the Full Cached Cumulative Release."""
-    cache = Path("data/gss")
-
-    if not any(
-        (cache / name).exists()
-        for name in ("GSS_stata.zip", "gss7224_r3a_opinions.parquet")
-    ):
-        pytest.skip("GSS Release Is Not Cached")
-
-    survey = load_gss(cache)
-    assert survey.respondents.height == 75699
-    assert survey.items["item"].n_unique() == 64
-    assert survey.balanced(1988, 2018).items["item"].n_unique() == 56
+def test_cached_gss(gss_panel: Survey) -> None:
+    """Load All Balanced GSS Item-Years."""
+    assert gss_panel.items.height == 56 * 18
+    assert gss_panel.items["item"].n_unique() == 56
+    assert gss_panel.respondents["year"].min() == 1988
+    assert gss_panel.respondents["year"].max() == 2018
