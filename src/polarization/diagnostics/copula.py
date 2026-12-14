@@ -23,7 +23,6 @@ def _probabilities(a: Array, b: Array, rho: Array) -> Array:
 _jacobian = jax.jit(jax.jacfwd(_probabilities, argnums=(0, 1, 2)))
 
 
-@jax.enable_x64()
 def _fit(observed: np.ndarray) -> np.ndarray:
     # start at independence and fit both sets of cuts and rho by fisher scoring
     na, nb = np.array(observed.shape) - 1
@@ -74,7 +73,7 @@ def _fit(observed: np.ndarray) -> np.ndarray:
     raise RuntimeError("Copula Likelihood Did Not Converge")
 
 
-def pair_checks(survey: Survey) -> pl.DataFrame:
+def copula_checks(survey: Survey) -> pl.DataFrame:
     """Test Pair-Year Gaussian Copulas With Unrestricted Margins."""
     rows = []
     for design in prepare_years(survey):
@@ -105,6 +104,8 @@ def pair_checks(survey: Survey) -> pl.DataFrame:
                     design.year,
                     design.items[left],
                     design.items[right],
+                    statistic,
+                    df,
                     chi2.sf(statistic, df),
                 )
             )
@@ -114,13 +115,9 @@ def pair_checks(survey: Survey) -> pl.DataFrame:
             "year": pl.Int64,
             "item_a": pl.String,
             "item_b": pl.String,
+            "statistic": pl.Float64,
+            "df": pl.Int64,
             "p_value": pl.Float64,
         },
         orient="row",
     )
-
-
-def rejection_summary(checks: pl.DataFrame, alpha: float = 0.05) -> tuple[int, int]:
-    """Count Tested Pairs and Bonferroni Rejections."""
-    tested = checks.height
-    return tested, int((checks["p_value"] < alpha / tested).sum()) if tested else 0

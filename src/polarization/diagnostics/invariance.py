@@ -17,7 +17,7 @@ from typing import Literal
 
 import numpy as np
 import polars as pl
-from scipy.special import expit, logit, ndtr, ndtri
+from scipy.special import logit, ndtri
 from scipy.stats import chi2, norm
 
 from polarization.data.design import SurveyYear, prepare_years
@@ -49,7 +49,7 @@ def _spacing(
     below = (x[:, None] <= np.arange(design.categories[row] - 1)) & answered[:, None]
     p = design.weights @ below / total
 
-    # empty categories put a cut at infinity, so the year carries no spacing
+    # an empty category makes two cuts coincide or one infinite
     if not (0 < p[0] and p[-1] < 1 and (np.diff(p) > 0).all()):
         return None
 
@@ -63,7 +63,13 @@ def _spacing(
     jacobian[:, -1] = -h / width
     jacobian[:, 1:-1] = np.eye(len(h)) / width
     spread = influence @ jacobian.T
-    return h, spread.T @ spread
+    covariance = spread.T @ spread
+
+    # too few clusters leave some spacing contrast without sampling variance
+    if np.linalg.matrix_rank(covariance) < len(h):
+        return None
+
+    return h, covariance
 
 
 def _homogeneity(spacings: list[tuple[np.ndarray, np.ndarray]]) -> float:
@@ -82,23 +88,35 @@ def _homogeneity(spacings: list[tuple[np.ndarray, np.ndarray]]) -> float:
 
 
 def invariance_checks(survey: Survey, link: Link = "probit") -> pl.DataFrame:
-    """Test Equal Normalized Cut Spacings Across Years for Every Eligible Item."""
-    spacings: defaultdict[str, list[tuple[np.ndarray, np.ndarray]]] = defaultdict(list)
+    """Test Equal Normalized Cut Spacings Across Years for Every Eligible Item.
+
+    Item-years with an empty category or a singular design covariance carry no
+    spacing and are listed in `dropped`, so each test covers only the retained
+    `years`. Items with fewer than two retained years are omitted.
+    """
+    spacings: defaultdict[str, dict[int, tuple[np.ndarray, np.ndarray]]] = defaultdict(
+        dict
+    )
+    dropped: defaultdict[str, list[int]] = defaultdict(list)
 
     for design in prepare_years(survey):
         for row in np.flatnonzero(design.categories >= MIN_CATEGORIES):
-            estimate = _spacing(design, row, link)
+            item = str(design.items[row])
+            estimate = _spacing(design, int(row), link)
 
-            if estimate is not None:
-                spacings[design.items[row]].append(estimate)
+            if estimate is None:
+                dropped[item].append(design.year)
+            else:
+                spacings[item][design.year] = estimate
 
     rows = [
         (
             item,
             link,
-            len(years),
-            statistic := _homogeneity(years),
-            df := (len(years) - 1) * len(years[0][0]),
+            list(years),
+            dropped[item],
+            statistic := _homogeneity(list(years.values())),
+            df := (len(years) - 1) * len(next(iter(years.values()))[0]),
             chi2.sf(statistic, df),
         )
         for item, years in sorted(spacings.items())
@@ -109,15 +127,11 @@ def invariance_checks(survey: Survey, link: Link = "probit") -> pl.DataFrame:
         schema={
             "item": pl.String,
             "link": pl.String,
-            "n_years": pl.Int64,
+            "years": pl.List(pl.Int64),
+            "dropped": pl.List(pl.Int64),
             "statistic": pl.Float64,
             "df": pl.Int64,
             "p_value": pl.Float64,
         },
         orient="row",
     )
-
-
-def drifted_cut(p: float, shift: float) -> float:
-    """Move One Cut by a Probit-Scale Shift, for Power Checks."""
-    return float(expit(logit(ndtr(ndtri(p) + shift))))
