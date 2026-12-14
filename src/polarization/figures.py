@@ -116,6 +116,39 @@ def decomposition(summary: pl.DataFrame) -> pn.ggplot:
     )
 
 
+SPLIT = {
+    "between_share": r"Between $\|B_t\|^2$",
+    "cross_share": r"Cross $2\,\mathrm{tr}(W_t B_t)$",
+    "alignment": r"Alignment $\cos\theta_t$",
+}
+
+
+def between_within(summary: pl.DataFrame) -> pn.ggplot:
+    """Plot the Between and Cross Shares of the Squared Norm Above the Alignment."""
+    terms = pl.Enum(SPLIT.values())
+    panels = pl.Enum([r"Share of $\|\Sigma_t\|^2$", "Alignment"])
+    estimand = pl.col("estimand")
+    data = summary.filter(estimand.is_in(list(SPLIT))).with_columns(
+        estimand.replace_strict(SPLIT).cast(terms),
+        panel=pl.when(estimand == "alignment")
+        .then(pl.lit(panels.categories[1]))
+        .otherwise(pl.lit(panels.categories[0]))
+        .cast(panels),
+    )
+    return (
+        pn.ggplot(data, pn.aes("year", "p50", color="estimand", fill="estimand"))
+        + pn.geom_hline(
+            yintercept=0, color="black", linetype="dotted", size=0.3, alpha=0.5
+        )
+        + pn.geom_ribbon(pn.aes(ymin="p05", ymax="p95"), alpha=0.3, color="none")
+        + pn.geom_line()
+        + pn.facet_wrap("panel", ncol=1, scales="free_y")
+        + pn.scale_color_manual(ap.plot.palette())
+        + pn.scale_fill_manual(ap.plot.palette())
+        + THEME
+    )
+
+
 def growth_intervals(
     growth: pl.DataFrame,
     estimands: Sequence[str] = HEADLINE,

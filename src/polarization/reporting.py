@@ -4,6 +4,7 @@ import numpy as np
 import polars as pl
 
 from polarization.estimands import Estimands, estimands, squared_norm
+from polarization.estimators.groups import GroupFit
 from polarization.estimators.sampling import KernelFit
 from polarization.estimators.thresholds import ItemFit
 from polarization.estimators.two_stage import TwoStageFit
@@ -12,7 +13,17 @@ from polarization.estimators.walk import HyperparameterPosterior
 BATCH = 128
 
 # changes since the base year are differences for these and log ratios otherwise
-ADDITIVE = frozenset({"concentration", "mean_log_variance"})
+ADDITIVE = frozenset(
+    {
+        "concentration",
+        "mean_log_variance",
+        "between_share",
+        "within_share",
+        "cross_share",
+        "trace_share",
+        "alignment",
+    }
+)
 
 _FIXED_BINARY = "fixed_binary_squared_norm"
 _REPORTED = (*(field.name for field in fields(Estimands)), "identifying_squared_norm")
@@ -78,6 +89,118 @@ def estimand_draws(
         for name, value in _year_draws(paths[:, t], kernel, identifying, rng).items()
     ]
     return pl.concat(frames)
+
+
+def _weighted_sum(variances: np.ndarray, entries: np.ndarray) -> np.ndarray:
+    """Sum Standardized Entries Scaled by Both Items' Variances."""
+    return np.einsum("bj,bjk,bk->b", variances, entries, variances)
+
+
+def _group_year_draws(
+    log_scales: np.ndarray,
+    kernel: KernelFit,
+    group: GroupFit,
+    rng: np.random.Generator,
+) -> dict[str, np.ndarray]:
+    """Split One Year's Squared Norm Into Within, Between, and Cross Terms.
+
+    With W = Sigma - B, the squared norm is ||W||^2 + ||B||^2 + 2 tr(WB). Every
+    term is quadratic in noisy estimates, so squares of between entries drop
+    twice their sampling variance, as squared correlations do.
+    """
+    parts: dict[str, list[np.ndarray]] = {}
+    variance = group.between_variance
+
+    for start in range(0, len(log_scales), BATCH):
+        variances = np.exp(log_scales[start : start + BATCH])
+        pairs = kernel.draw_pairs(rng, len(variances))
+        between = group.draw(rng, len(variances))
+        norm = _weighted_sum(variances, kernel.squared(pairs))
+        shared = _weighted_sum(variances, kernel.matrix(pairs) * between)
+        squared_between = _weighted_sum(variances, between**2 - 2 * variance)
+        cross = shared - squared_between
+        within = norm - 2 * shared + squared_between
+        product = within * squared_between
+        values = {
+            "between_share": squared_between / norm,
+            "within_share": within / norm,
+            "cross_share": 2 * cross / norm,
+            "trace_share": np.einsum("bj,bjj->b", variances, between)
+            / variances.sum(axis=-1),
+            "alignment": np.where(
+                product > 0, cross / np.sqrt(np.abs(product)), np.nan
+            ),
+        }
+
+        for name, value in values.items():
+            parts.setdefault(name, []).append(value)
+
+    return {name: np.concatenate(value) for name, value in parts.items()}
+
+
+def group_draws(
+    fit: TwoStageFit,
+    groups: dict[str, tuple[GroupFit, ...]],
+    rng: np.random.Generator,
+    size: int = 4000,
+) -> pl.DataFrame:
+    """Draw the Between-Within Split of the Squared Norm for Each Cut."""
+    paths = fit.posterior.draw(rng, size)
+    stage = fit.first_stage
+    frames = [
+        pl.DataFrame(
+            {
+                "grouping": grouping,
+                "year": group.year,
+                "estimand": name,
+                "draw": np.arange(size),
+                "value": value,
+            }
+        )
+        for grouping, fits in groups.items()
+        for t, (kernel, group) in enumerate(zip(stage.kernels, fits, strict=True))
+        for name, value in _group_year_draws(paths[:, t], kernel, group, rng).items()
+    ]
+    # alignment is undefined in draws where a noisy squared norm is negative
+    return pl.concat(frames).with_columns(pl.col("value").fill_nan(None))
+
+
+def group_means_table(
+    groups: dict[str, tuple[GroupFit, ...]],
+    items: tuple[str, ...],
+) -> pl.DataFrame:
+    """List Every Group's Standardized Mean by Item, Small Groups Included."""
+    return pl.DataFrame(
+        [
+            (
+                grouping,
+                fit.year,
+                group,
+                float(fit.shares[g]),
+                int(fit.respondents[g]),
+                bool(fit.included[g]),
+                item,
+                float(fit.means[g, j]),
+                float(np.sqrt(fit.covariance[g, j, g, j])),
+            )
+            for grouping, fits in groups.items()
+            for fit in fits
+            for g, group in enumerate(fit.groups)
+            for j, item in enumerate(items)
+        ],
+        schema={
+            "grouping": pl.String,
+            "year": pl.Int64,
+            "group": pl.String,
+            "share": pl.Float64,
+            "respondents": pl.Int64,
+            "included": pl.Boolean,
+            "item": pl.String,
+            "mean": pl.Float64,
+            "se": pl.Float64,
+        },
+        orient="row",
+    )
 
 
 def _keys(frame: pl.DataFrame, *dropped: str) -> list[str]:

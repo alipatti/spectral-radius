@@ -12,11 +12,14 @@ from cyclopts import App
 from polarization.data.anes import load_anes
 from polarization.data.gss import load_gss
 from polarization.data.survey import Survey
-from polarization.figures import decomposition, growth_intervals, paths
+from polarization.estimators.groups import fit_groups
+from polarization.figures import between_within, decomposition, growth_intervals, paths
 from polarization.reporting import (
     changes,
     estimand_draws,
     estimand_quantiles,
+    group_draws,
+    group_means_table,
     growth_summary,
     growth_table,
     hyperparameter_summary,
@@ -27,7 +30,7 @@ from polarization.reporting import (
 )
 from polarization.reporting import decomposition as decompose
 from polarization.robustness import invariance_specs, run
-from polarization.specification import BASELINE, Spec, fit
+from polarization.specification import BASELINE, Spec, fit, prepare
 
 type Source = Literal["gss", "anes"]
 
@@ -45,8 +48,14 @@ def fit_headline(source: Source = "gss") -> None:
     """Fit the Headline Spec and Write Posterior Summaries."""
     load, baseline = SOURCES[source]
     rng = np.random.default_rng(1988)
-    result = fit(load(), baseline, rng)
+    survey = load()
+    result = fit(survey, baseline, rng)
     stage = result.first_stage
+    prepared = prepare(survey, baseline)
+    groups = {
+        grouping: fit_groups(prepared, stage, grouping)
+        for grouping in prepared.groupings
+    }
     directory = OUTPUT / source
     directory.mkdir(parents=True, exist_ok=True)
     estimand_quantiles(result, rng).write_csv(directory / "estimands.csv")
@@ -56,6 +65,10 @@ def fit_headline(source: Source = "gss") -> None:
     hyperparameter_summary(result.posterior.hyperparameters).write_csv(
         directory / "hyperparameters.csv"
     )
+
+    if groups:
+        group_draws(result, groups, rng).write_parquet(directory / "groups.parquet")
+        group_means_table(groups, stage.items).write_csv(directory / "group-means.csv")
 
 
 @app.command
@@ -80,6 +93,14 @@ def figures() -> None:
         ap.plot.save_figure(
             figure, f"{path.parent.name}-decomposition", OUTPUT / "figures"
         )
+
+    for path in sorted(OUTPUT.glob("*/groups.parquet")):
+        draws = pl.read_parquet(path)
+
+        for (grouping,), subset in draws.partition_by("grouping", as_dict=True).items():
+            figure = between_within(yearly_summary(subset))
+            name = f"{path.parent.name}-{grouping}"
+            ap.plot.save_figure(figure, name, OUTPUT / "figures")
 
     for path in sorted((OUTPUT / "draws").glob("*.parquet")):
         draws = pl.read_parquet(path)

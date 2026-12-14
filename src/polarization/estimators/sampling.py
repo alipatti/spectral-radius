@@ -40,12 +40,20 @@ class KernelFit:
             return np.linalg.qr(self.influences, mode="r")
         return self.influences
 
-    def draw(self, rng: np.random.Generator, size: int) -> np.ndarray:
+    def draw_pairs(self, rng: np.random.Generator, size: int) -> np.ndarray:
+        """Draw Signed Pair Correlations From the Clustered Multipliers."""
         delta = (
             rng.standard_normal((size, len(self.multiplier_factor)))
             @ self.multiplier_factor
         )
-        return self.matrix((self.rho + delta) ** 2 - 2 * self.variance)
+        return self.rho + delta
+
+    def squared(self, pairs: np.ndarray) -> np.ndarray:
+        """Map Pair Draws to Squared Correlations Centered on `corrected`."""
+        return self.matrix(pairs**2 - 2 * self.variance)
+
+    def draw(self, rng: np.random.Generator, size: int) -> np.ndarray:
+        return self.squared(self.draw_pairs(rng, size))
 
 
 def fit_year_kernel(
