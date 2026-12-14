@@ -30,7 +30,8 @@ This multivariate ordered probit makes two assumptions:
 ] <asm:copula>
 
 Within one year, the normal margins are only a normalization, because free thresholds absorb any monotone transformation of a latent opinion.
-The dependence structure is a substantive restriction, and is testable for any pair of items that are not both binary, since the table for items $j$ and $k$ has $c_j c_k - 1$ free cells against $c_j + c_k - 1$ parameters.
+The data reject the copula, mostly through matching middle and extreme answers to related questions.
+Even so, $R_t$ summarizes each pair's association by its best Gaussian fit, and with invariant thresholds this summary is comparable across years.
 
 #ali.assumption(title: [Measurement Invariance])[
   Thresholds are constant across years:
