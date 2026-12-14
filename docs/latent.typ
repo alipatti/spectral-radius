@@ -230,4 +230,5 @@ I condition the walk on per-year estimates, for now using only the GSS items ask
 + Report posterior quantiles of functionals of $Sigma_t = D_t R_t D_t$, averaging over these draws.
   #footnote[Under the flat priors, the posterior means of the trace and the norm need not exist.]
   The functionals depend on $R_t$ only through $R_t dot.o R_t$, so I evaluate them at $hat(K)_t$ without forming a valid $R_t$.
-  Sampling error in $hat(K)_t$ enters through multiplier draws of the clustered scores.
+  Sampling error in $hat(K)_t$ enters through multiplier draws $e$ of the clustered scores.
+  Each draw has off-diagonal entries $(hat(r) + e)^2 - 2 hat(v)$, so its spread around $hat(K)_t$ matches the error of $hat(K)_t$.
