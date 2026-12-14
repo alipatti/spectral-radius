@@ -1,5 +1,5 @@
+import json
 import re
-import tomllib
 from pathlib import Path
 from xml.etree import ElementTree
 
@@ -29,8 +29,14 @@ MODERN = {
 FRESH = {2020: (3, 4, 5, 6), 2024: (2, 3)}
 
 
-with Path(__file__).with_name("items.toml").open("rb") as file:
-    CURATION = tomllib.load(file)
+# curation excludes ideological identity, party identification, and feeling
+# thermometers. the 2012 web ideology question omitted the no-opinion option.
+CURATION = {
+    row.pop("item"): row
+    for row in map(
+        json.loads, Path(__file__).with_name("items.jsonl").read_text().splitlines()
+    )
+}
 
 
 def item_metadata(ddi: bytes) -> pl.DataFrame:
