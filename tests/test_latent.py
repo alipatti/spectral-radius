@@ -72,7 +72,8 @@ def test_between_matches_group_fit(
     )
     index = [first_stage.items.index(item) for item in PAIR]
     scales = latent.scales(YEAR, PAIR)
-    expected = fit.plug_in(fit.means)[np.ix_(index, index)] * np.outer(scales, scales)
+    between = fit.between(fit.shares, fit.means)
+    expected = between[np.ix_(index, index)] * np.outer(scales, scales)
     np.testing.assert_allclose(latent.groups(YEAR, PAIR, "party").between, expected)
 
 
