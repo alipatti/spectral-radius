@@ -39,49 +39,48 @@ UNBIASED: dict[str, Band] = {
     "realistic": (-0.45, 0.45),
 }
 BIAS: dict[tuple[str, str, str], Band] = {
-    # base, 120 replications under the bootstrap correction: between share
-    # -0.26 (pseudo) and -0.38 (truth), trace share -0.16 and -0.26, within
-    # share +0.15 and +0.21, and cross share -0.12 and -0.17. scoring the draw
-    # mean instead leaves between share at -0.19 and trace share at -0.12. the
-    # bootstrap moved within share up and cross share down by 0.06 to 0.08
-    # against the earlier analytic correction, against both targets and for
-    # the mean too, since it also corrects the covariance of correlations and
-    # group means. it removed the alignment bias (+0.29 and +0.34), and the
-    # 1/n correlation penalty halved the concentration bias (-0.18 to -0.11).
-    # the iterated bootstrap moves no pooled bias by more than 0.04 from the
-    # one-step's in any population, since the quartic term it adds matters
-    # only near a zero between norm, so these bands stand. with no correction,
-    # between share sits at -0.10 and -0.22, trace share at +0.13 and +0.02,
-    # and concentration at +0.33 (+0.57 in the realistic population)
-    ("base", "between_share", "pseudo"): (-0.45, -0.1),
-    ("base", "between_share", "truth"): (-0.55, -0.2),
+    # base, 120 replications under the iterated bootstrap, with positive
+    # estimands scored on the log scale (see LOG_SCALE in recovery.py), which
+    # took the squared norm (-0.15 to -0.08) and trace (-0.10 to -0.06) inside
+    # the default. between share -0.15 (pseudo) and -0.26 (truth), trace share
+    # -0.10 and -0.20, within share +0.16 and +0.23, cross share -0.12 and
+    # -0.17 on the raw scale, and concentration -0.10, all with ses near 0.04.
+    # the median runs 2% low on the between share against the pseudo-truth
+    # (se 0.7%), since the correction removes the plug-in's mean bias and the
+    # corrected draws are right-skewed. the bootstrap removed the alignment
+    # bias (+0.29 and +0.34). the one-step bootstrap moves no pooled bias by
+    # more than 0.04 from the iterated one in any population. with no
+    # correction, between share sits at 0.00 and -0.11, trace share at +0.18
+    # and +0.07, and concentration at +0.34 (+0.58 in the realistic population)
+    ("base", "between_share", "pseudo"): (-0.35, 0.0),
+    ("base", "between_share", "truth"): (-0.45, -0.1),
     ("base", "cross_share", "truth"): (-0.4, 0.05),
-    ("base", "trace_share", "pseudo"): (-0.35, 0.0),
-    ("base", "trace_share", "truth"): (-0.45, -0.1),
-    ("base", "within_share", "pseudo"): (-0.05, 0.35),
+    ("base", "trace_share", "pseudo"): (-0.3, 0.0),
+    ("base", "trace_share", "truth"): (-0.4, -0.05),
+    ("base", "within_share", "pseudo"): (0.0, 0.35),
     ("base", "within_share", "truth"): (0.0, 0.4),
-    # the common scale level dominates these, so their se is 0.08
-    ("base", "squared_norm", "truth"): (-0.45, 0.25),
-    ("base", "trace", "truth"): (-0.4, 0.25),
-    # high signal: between share -0.31 and -0.51, trace share -0.25 and -0.44,
-    # within share +0.22 and +0.31, and cross share -0.18 and -0.21
-    ("high signal", "between_share", "pseudo"): (-0.6, -0.05),
-    ("high signal", "between_share", "truth"): (-0.8, -0.2),
+    # high signal: between share -0.24 and -0.43, trace share -0.21 and -0.39,
+    # within share +0.33 against the truth, and cross share -0.21, with ses
+    # near 0.09
+    ("high signal", "between_share", "pseudo"): (-0.5, 0.0),
+    ("high signal", "between_share", "truth"): (-0.75, -0.15),
     ("high signal", "cross_share", "truth"): (-0.6, 0.2),
-    ("high signal", "trace_share", "pseudo"): (-0.55, 0.0),
-    ("high signal", "trace_share", "truth"): (-0.75, -0.15),
-    ("high signal", "within_share", "truth"): (-0.05, 0.6),
-    # realistic: between share -0.33 and -0.39, trace share -0.22 against the
-    # truth, within share +0.23 and cross share -0.19 against the truth, and
-    # squared norm and trace -0.29 and -0.33, which a second seed block
-    # reproduced
-    ("realistic", "between_share", "pseudo"): (-0.6, -0.05),
-    ("realistic", "between_share", "truth"): (-0.7, -0.1),
+    ("high signal", "trace_share", "pseudo"): (-0.5, 0.0),
+    ("high signal", "trace_share", "truth"): (-0.7, -0.1),
+    ("high signal", "within_share", "truth"): (0.0, 0.6),
+    # realistic: between share -0.19 and -0.24, within share +0.21 and +0.25
+    # (se 0.12), whose upper edge the log scale pushed just past the default,
+    # cross share -0.19 against the truth, and squared norm
+    # and trace -0.23 and -0.30 (se 0.13 and 0.15), which a second seed block
+    # reproduced on the raw scale. the trace share against the truth (-0.16,
+    # se 0.09) now fits the default
+    ("realistic", "between_share", "pseudo"): (-0.5, 0.0),
+    ("realistic", "between_share", "truth"): (-0.55, 0.0),
     ("realistic", "cross_share", "truth"): (-0.6, 0.2),
-    ("realistic", "trace_share", "truth"): (-0.55, 0.15),
-    ("realistic", "within_share", "truth"): (-0.1, 0.6),
-    ("realistic", "squared_norm", "truth"): (-0.75, 0.1),
-    ("realistic", "trace", "truth"): (-0.8, 0.1),
+    ("realistic", "within_share", "pseudo"): (-0.1, 0.55),
+    ("realistic", "within_share", "truth"): (0.0, 0.6),
+    ("realistic", "squared_norm", "truth"): (-0.6, 0.1),
+    ("realistic", "trace", "truth"): (-0.75, 0.1),
 }
 
 # expected coverage of nominal 90% intervals, pooled the same way, as (floor,

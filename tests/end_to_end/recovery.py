@@ -158,6 +158,9 @@ def posterior_summary(
         p50=value.median(),
         p95=value.quantile(0.95, "linear"),
         sd=value.std(),
+        # the bias correction can push a few draws of a share near zero below
+        # it, so the log-scale spread drops them
+        log_sd=value.filter(value > 0).log().std(),
     )
     return summary, fit
 
@@ -262,13 +265,32 @@ def recovery(
     )
 
 
-# score the posterior median, which the paper reports. scoring the draw mean
-# instead moves the base pool's between share from -0.26 to -0.19 and its
-# trace share from -0.16 to -0.12 against the pseudo-truth (se 0.04), so the
-# choice of statistic does not explain those residuals
+# standardize the bias of these positive estimands on the log scale. their
+# posteriors are right-skewed with a spread that grows with their level, so a
+# seed whose estimate runs low also gets a small sd, and the raw score
+# (p50 - target) / sd leans negative even for an unbiased estimator. against
+# the base pool's pseudo-truth the log scale moves the between share from
+# -0.26 to -0.15 sd, the trace share from -0.16 to -0.10, and against the truth
+# the squared norm from -0.15 to -0.08 (se 0.04, 0.04, and 0.07)
+LOG_SCALE = frozenset(
+    {
+        "squared_norm",
+        "trace",
+        "concentration",
+        "reinforcement",
+        "between_share",
+        "within_share",
+        "trace_share",
+    }
+)
+
+# score the posterior median, which the paper reports. quantiles commute with
+# the log, so coverage needs no log-scale version
 MEDIAN, TARGET = pl.col("p50"), pl.col("value")
 STATISTICS = {
-    "standardized_bias": (MEDIAN - TARGET) / pl.col("sd"),
+    "standardized_bias": pl.when(pl.col("estimand").is_in(LOG_SCALE))
+    .then((MEDIAN.log() - TARGET.log()) / pl.col("log_sd"))
+    .otherwise((MEDIAN - TARGET) / pl.col("sd")),
     "relative_bias": MEDIAN / TARGET - 1,
     "coverage": TARGET.is_between("p05", "p95"),
 }
