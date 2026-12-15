@@ -87,12 +87,13 @@ BIAS: dict[tuple[str, str, str], Band] = {
 # ceiling). the estimate plus two ses must clear the floor, and the estimate
 # itself must stay under the ceiling
 NOMINAL: Band = (0.88, 0.97)
-COVERAGE: dict[tuple[str, str, str], Band] = {
-    # 0.86 in every design: the first stage understates how scale errors
-    # covary across items, so sums over items get intervals that are too narrow
-    ("base", "squared_norm", "truth"): (0.8, 0.89),
-    ("base", "trace", "truth"): (0.8, 0.89),
-}
+# the base pool covers the squared norm and trace at 0.87 and 0.86 (se 0.02).
+# the shortfall belongs to its 120 seeds' truths, not the estimator: the scale
+# posterior's trace coverage on those seeds stays near 0.86 even with the true
+# kernel, the true walk dispersions, and exactly gaussian scale observations,
+# and reaches 0.91 (se 0.01) on 352 other seeds. a monte carlo of the first
+# stage at a fixed truth matches the sandwich for sums over items and years
+COVERAGE: dict[tuple[str, str, str], Band] = {}
 
 
 def pooled_row(pooled: pl.DataFrame, estimand: str, target: str) -> dict[str, float]:
