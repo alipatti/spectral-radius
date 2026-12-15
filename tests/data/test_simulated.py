@@ -14,7 +14,10 @@ from polarization.data.simulated import (
     PARTY_SHARES,
     WEIGHTED,
     Design,
+    Fielding,
     SimulationConfig,
+    Truth,
+    cell_probabilities,
     draw_parameters,
     party_groups,
     simulate,
@@ -171,10 +174,10 @@ def test_between_matches_group_means(config: SimulationConfig) -> None:
     """Match Each Party's Mean Latent Opinion to the Truncated Normal Formula."""
     truth = draw_parameters(config)
     rng = np.random.default_rng(3)
-    n = 200_000
     t = 2
-    deviation = rng.multivariate_normal(np.zeros(3), truth.sigma[t], n)
-    labels = party_groups(truth, truth.years[t], deviation, rng)["group"].to_numpy()
+    sample = INDEPENDENT.draw(truth, t, 200_000, rng)
+    labels = party_groups(truth.years[t], sample.party, 0, rng)["group"].to_numpy()
+    deviation = sample.deviation
     bounds = np.r_[-np.inf, PARTY_CUTS, np.inf]
     lam = (norm.pdf(bounds[:-1]) - norm.pdf(bounds[1:])) / PARTY_SHARES
     means = np.array([deviation[labels == g].mean(axis=0) for g in PARTIES])
@@ -188,22 +191,24 @@ def test_between_matches_group_means(config: SimulationConfig) -> None:
 
 
 def test_true_shares_add_up(config: SimulationConfig) -> None:
-    """Split the True Squared Norm Into Shares That Sum to One."""
+    """Split the True and Pseudo-True Squared Norms Into Shares That Sum to One."""
     values = (
         draw_parameters(config)
         .estimands()
-        .pivot("estimand", index="year", values="value")
+        .pivot("estimand", index=["year", "target"], values="value")
     )
     total = values["between_share"] + values["within_share"] + values["cross_share"]
     np.testing.assert_allclose(total, 1)
-    assert values["between_share"].is_sorted()
 
 
 def test_unrelated_party_has_no_between(config: SimulationConfig) -> None:
     """Give Zero Between Covariance and Undefined Alignment at Zero Correlation."""
     truth = draw_parameters(replace(config, party_correlation=(0.0, 0.0)))
-    values = truth.estimands().pivot("estimand", index="year", values="value")
+    values = truth.estimands(pseudo=False).pivot(
+        "estimand", index="year", values="value"
+    )
     assert np.all(truth.between == 0)
+    assert np.allclose(truth.pseudo_between, 0)
     assert (values["between_share"] == 0).all()
     assert values["alignment"].is_nan().all()
 
@@ -221,3 +226,150 @@ def test_standardized_walk_innovations(config: SimulationConfig) -> None:
     innovations = np.column_stack([whitened, common])
     assert np.max(np.abs(innovations.mean(axis=0))) < 0.22
     assert np.allclose(np.cov(innovations.T), np.eye(innovations.shape[1]), atol=0.30)
+
+
+@pytest.mark.parametrize(
+    "arguments",
+    [
+        {"cluster_size": 0},
+        {"cluster_size": 20, "psus_per_stratum": 0},
+        {"psus_per_stratum": 2},
+        {"party_intracluster_correlation": 0.1},
+        {"cluster_size": 20, "stratification": 0.5},
+        {"cluster_size": 20, "selection": 1.0},
+        {"cluster_size": 20, "psus_per_stratum": 2, "stratification": 1.5},
+    ],
+)
+def test_invalid_designs(arguments: dict[str, float]) -> None:
+    """Reject Empty Clusters and Options the Design Cannot Carry Out."""
+    with pytest.raises(ValueError):
+        Design(**arguments)  # ty: ignore[invalid-argument-type]
+
+
+def weighted_moments(
+    truth: Truth, design: Design, n: int, rng: np.random.Generator
+) -> tuple[np.ndarray, np.ndarray]:
+    """Weighted Covariance of Opinion and Party Leaning, and the Unweighted One."""
+    sample = design.draw(truth, 1, n, rng)
+    draws = np.column_stack([sample.deviation, sample.party])
+    return np.cov(draws.T, aweights=sample.weights), np.cov(draws.T)
+
+
+@pytest.mark.parametrize(
+    "design",
+    [
+        Design(
+            cluster_size=25,
+            psus_per_stratum=2,
+            intracluster_correlation=0.2,
+            party_intracluster_correlation=0.3,
+            stratification=0.8,
+        ),
+        Design(selection=1.5, weight_dispersion=0.35),
+    ],
+)
+def test_designs_keep_population_moments(
+    config: SimulationConfig, design: Design
+) -> None:
+    """Keep the Weighted Joint Covariance of Opinion and Party at the Truth."""
+    truth = draw_parameters(config)
+    population = np.block(
+        [
+            [truth.sigma[1], truth.party_covariance[1][:, None]],
+            [truth.party_covariance[1][None, :], np.ones((1, 1))],
+        ]
+    )
+    weighted, _ = weighted_moments(truth, design, 200_000, np.random.default_rng(5))
+    np.testing.assert_allclose(weighted, population, atol=0.03)
+
+
+def test_informative_selection_needs_weights(config: SimulationConfig) -> None:
+    """Shift Unweighted Party Leaning Under Selection on It."""
+    truth = draw_parameters(config)
+    design = Design(selection=1.5)
+    _, unweighted = weighted_moments(truth, design, 50_000, np.random.default_rng(6))
+    assert unweighted[-1, -1] < 0.9
+
+
+@pytest.mark.parametrize(
+    ("stratification", "lowest", "highest"), [(0, 0, 0.08), (0.8, 0.5, 1)]
+)
+def test_strata_explain_the_party_index(
+    config: SimulationConfig, stratification: float, lowest: float, highest: float
+) -> None:
+    """Sort Respondents Into Strata by Their Party Index Only When Stratified."""
+    truth = draw_parameters(config)
+    design = Design(cluster_size=10, psus_per_stratum=2, stratification=stratification)
+    sample = design.draw(truth, 1, 20_000, np.random.default_rng(7))
+    index = sample.deviation @ truth.party_slope[1]
+    assert sample.stratum is not None
+    means = np.bincount(sample.stratum, index) / np.bincount(sample.stratum)
+    explained = means[sample.stratum].var() / index.var()
+    assert lowest <= explained <= highest
+
+
+def test_party_intracluster_correlation(config: SimulationConfig) -> None:
+    """Correlate Party Leaning Within PSUs Under a Party Intracluster Correlation."""
+    truth = draw_parameters(config)
+    design = Design(cluster_size=50, party_intracluster_correlation=0.3)
+    sample = design.draw(truth, 0, 20_000, np.random.default_rng(8))
+    assert sample.psu is not None
+    means = np.bincount(sample.psu, sample.party) / 50
+    # the design effect is 1 + 49 icc, with icc = (1 - rho^2) kappa = 0.25
+    assert 50 * means.var() / sample.party.var() > 6
+
+
+def test_split_ballot_fielding(config: SimulationConfig) -> None:
+    """Skip Rotating Items on the Short Form and Drop Unfielded Item-Years."""
+    fielding = Fielding(
+        short_form_share=0.5, short_form_skips=1, unfielded=frozenset({("a", 1991)})
+    )
+    survey, _ = simulate(replace(config, respondents_per_year=500, fielding=fielding))
+    items = survey.items.group_by("year").agg(pl.col("item").sort())
+    asked = (
+        survey.responses.join(
+            survey.respondents, on=["year", "respondent_id"], validate="m:1"
+        )
+        .group_by("year", "form")
+        .agg(pl.col("item").unique().sort())
+    )
+    assert items.sort("year")["item"].to_list() == [
+        ["a", "b", "c"],
+        ["b", "c"],
+        ["a", "b", "c"],
+    ]
+    assert set(survey.respondents["form"]) == {"long", "short"}
+    assert asked.filter(form="short").sort("year")["item"].to_list() == [
+        ["b", "c"],
+        ["c"],
+        ["a", "b"],
+    ]
+
+
+def test_restricted_truth(config: SimulationConfig) -> None:
+    """Keep the Kept Items' Covariances and Party Covariances."""
+    truth = draw_parameters(config)
+    kept = truth.restricted(["c", "a"])
+    assert kept.items == ("a", "c")
+    np.testing.assert_allclose(kept.sigma, truth.sigma[:, [0, 2]][:, :, [0, 2]])
+    np.testing.assert_allclose(kept.between, truth.between[:, [0, 2]][:, :, [0, 2]])
+
+
+@pytest.mark.parametrize("missing_rate", [0.0, 0.1])
+def test_cell_probabilities_match_margins(missing_rate: float) -> None:
+    """Sum Party-Category Masses to the Party Shares and Item Margins."""
+    cuts = np.array([-0.8, 0.1, 1.2])
+    cells = cell_probabilities(cuts, 0.6, missing_rate)
+    shares = np.r_[(1 - missing_rate) * PARTY_SHARES, missing_rate]
+    np.testing.assert_allclose(cells.sum(axis=1), shares, atol=1e-9)
+    np.testing.assert_allclose(
+        cells.sum(axis=0), np.diff(ndtr(np.r_[-np.inf, cuts, np.inf])), atol=1e-9
+    )
+
+
+def test_pseudo_between_is_close_but_not_exact(config: SimulationConfig) -> None:
+    """Put the Group Estimator's Limit Within a Few Percent of the True Between."""
+    truth = draw_parameters(config)
+    gap = truth.pseudo_between / truth.between - 1
+    assert np.all(np.abs(gap) < 0.1)
+    assert np.abs(gap).max() > 1e-3

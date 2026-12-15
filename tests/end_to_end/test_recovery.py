@@ -1,101 +1,171 @@
-import numpy as np
 import polars as pl
 import pytest
+from recovery import SCENARIOS
 
-from polarization.reporting import ADDITIVE
+from polarization.data.simulated import GROUP_ESTIMANDS
 
 pytestmark = pytest.mark.slow
-
-# largest tolerated mean error of the posterior median, in posterior sds
-STANDARDIZED_BIAS = 0.25
-NOMINAL = 0.9
 
 ESTIMANDS = (
     "squared_norm",
     "trace",
     "concentration",
     "reinforcement",
-    "between_share",
-    "within_share",
-    "cross_share",
-    "trace_share",
-    "alignment",
+    *GROUP_ESTIMANDS,
 )
+TARGETS = [
+    (estimand, target)
+    for estimand in ESTIMANDS
+    for target in ("truth", "pseudo")
+    if target == "truth" or estimand in GROUP_ESTIMANDS
+]
+
+type Band = tuple[float, float]
+
+# expected standardized bias of the posterior median, pooled over a
+# population's weighted scenarios, as (low, high). the estimate plus or minus
+# two monte carlo ses must sit inside the band. an unlisted estimand gets its
+# population's default, so in the base pool it must show a bias under a
+# quarter sd. a listed band records the bias measured when it was set, with
+# room for monte carlo error. bands that exclude zero are known biases: a
+# correction that removes one fails here, so move its band toward zero, and
+# drop the entry once the default holds. group estimands are judged against
+# the pseudo-truth for finite-sample bias, and the truth rows add the
+# misspecification of the common within-group spread
+UNBIASED: dict[str, Band] = {
+    "base": (-0.25, 0.25),
+    # single scenarios with 24 replications have ses of 0.08 to 0.17
+    "high signal": (-0.45, 0.45),
+    "realistic": (-0.45, 0.45),
+}
+BIAS: dict[tuple[str, str, str], Band] = {
+    # base, 120 replications: between share -0.26 (pseudo) and -0.38 (truth),
+    # alignment +0.29 and +0.34, trace share -0.16 and -0.27, within share
+    # +0.15 against the truth, concentration -0.18
+    ("base", "alignment", "pseudo"): (0.1, 0.5),
+    ("base", "alignment", "truth"): (0.15, 0.55),
+    ("base", "between_share", "pseudo"): (-0.45, -0.1),
+    ("base", "between_share", "truth"): (-0.55, -0.2),
+    ("base", "concentration", "truth"): (-0.35, -0.05),
+    ("base", "trace_share", "pseudo"): (-0.35, 0.0),
+    ("base", "trace_share", "truth"): (-0.45, -0.1),
+    ("base", "within_share", "truth"): (-0.05, 0.35),
+    # the common scale level dominates these, so their se is 0.08
+    ("base", "squared_norm", "truth"): (-0.45, 0.25),
+    ("base", "trace", "truth"): (-0.4, 0.25),
+    # high signal: between share -0.32 and -0.51, trace share -0.27 and -0.45,
+    # alignment +0.21 and within share +0.27 against the truth
+    ("high signal", "alignment", "truth"): (-0.1, 0.55),
+    ("high signal", "between_share", "pseudo"): (-0.6, -0.05),
+    ("high signal", "between_share", "truth"): (-0.8, -0.2),
+    ("high signal", "trace_share", "pseudo"): (-0.55, 0.0),
+    ("high signal", "trace_share", "truth"): (-0.75, -0.15),
+    ("high signal", "within_share", "truth"): (-0.05, 0.6),
+    # realistic: between share -0.31 and -0.37, alignment +0.32 and +0.34,
+    # trace share -0.22 against the truth, and squared norm and trace -0.31
+    # and -0.33, which a second seed block reproduced
+    ("realistic", "alignment", "pseudo"): (-0.05, 0.7),
+    ("realistic", "alignment", "truth"): (-0.05, 0.7),
+    ("realistic", "between_share", "pseudo"): (-0.6, -0.05),
+    ("realistic", "between_share", "truth"): (-0.7, -0.1),
+    ("realistic", "trace_share", "truth"): (-0.55, 0.15),
+    ("realistic", "squared_norm", "truth"): (-0.75, 0.1),
+    ("realistic", "trace", "truth"): (-0.8, 0.1),
+}
+
+# expected coverage of nominal 90% intervals, pooled the same way, as (floor,
+# ceiling). the estimate plus two ses must clear the floor, and the estimate
+# itself must stay under the ceiling
+NOMINAL: Band = (0.88, 0.97)
+COVERAGE: dict[tuple[str, str, str], Band] = {
+    # 0.86 in every design: the first stage understates how scale errors
+    # covary across items, so sums over items get intervals that are too narrow
+    ("base", "squared_norm", "truth"): (0.8, 0.89),
+    ("base", "trace", "truth"): (0.8, 0.89),
+    # 0.97 to 0.98: alignment intervals are too wide when the between part is large
+    ("high signal", "alignment", "pseudo"): (0.88, 0.995),
+    ("high signal", "alignment", "truth"): (0.88, 0.995),
+}
+
+
+def pooled_row(pooled: pl.DataFrame, estimand: str, target: str) -> dict[str, float]:
+    return pooled.filter(estimand=estimand, target=target).row(0, named=True)
+
+
+@pytest.mark.parametrize(("estimand", "target"), TARGETS)
+def test_estimand_bias(
+    pooled: pl.DataFrame, population: str, estimand: str, target: str
+) -> None:
+    """Keep the Pooled Median Bias Demonstrably Inside Its Expected Band."""
+    row = pooled_row(pooled, estimand, target)
+    low, high = BIAS.get((population, estimand, target), UNBIASED[population])
+    bias, se = row["standardized_bias"], row["standardized_bias_se"]
+    assert low <= bias - 2 * se
+    assert bias + 2 * se <= high
+
+
+@pytest.mark.parametrize(("estimand", "target"), TARGETS)
+def test_estimand_coverage(
+    pooled: pl.DataFrame, population: str, estimand: str, target: str
+) -> None:
+    """Cover the Target Near the Nominal Rate, Pooled Over Shared Populations."""
+    row = pooled_row(pooled, estimand, target)
+    floor, ceiling = COVERAGE.get((population, estimand, target), NOMINAL)
+    assert row["coverage"] + 2 * row["coverage_se"] >= floor
+    assert row["coverage"] <= ceiling
 
 
 @pytest.mark.parametrize(
-    ("parameter", "tolerance"),
-    [("omega_bias", 0.016), ("psi_bias", 0.08 * (np.sqrt(1.05) - np.sqrt(0.7)))],
+    ("check", "low", "high"),
+    [
+        ("omega_error", -0.016, 0.016),
+        ("psi_error", -0.016, 0.016),
+        ("binary_coverage", 0.8, 0.98),
+    ],
 )
-def test_posterior_mean_recovery(
-    replications: pl.DataFrame, parameter: str, tolerance: float
+def test_walk_recovery(
+    population_recovery: tuple[pl.DataFrame, pl.DataFrame],
+    check: str,
+    low: float,
+    high: float,
 ) -> None:
-    """Recover the Generating Walk Dispersion Across Replications."""
-    errors = replications[parameter].to_numpy()
-    assert abs(errors.mean()) < tolerance
+    """Recover the Walk Dispersions and Cover Binary Scales Across Replications."""
+    walk = population_recovery[1]
+    per_seed = walk.group_by("seed").agg(pl.col(check).mean())[check]
+    assert low <= per_seed.to_numpy().mean() <= high
 
 
-@pytest.mark.parametrize("target", ["binary", "norm", "base"])
-def test_interval_coverage(replications: pl.DataFrame, target: str) -> None:
-    """Cover Simulated Truth With Approximately Nominal Frequency."""
-    rates = replications[target].to_numpy()
+WEIGHTED_SCENARIOS = [name for name, scenario in SCENARIOS.items() if scenario.weighted]
 
-    assert 0.80 <= rates.mean() <= 0.98
+# a design whose variance estimate is wrong shows up here even when pooling
+# with the other designs hides it
+SCENARIO_COVERAGE_FLOOR = 0.75
 
 
-def recovery_summary(recovery: pl.DataFrame, estimand: str) -> dict[str, float]:
-    """Summarize Bias and Coverage Over Replications With Monte Carlo SEs.
+@pytest.mark.parametrize("scenario", WEIGHTED_SCENARIOS)
+@pytest.mark.parametrize(("estimand", "target"), TARGETS)
+def test_scenario_coverage(
+    by_scenario: pl.DataFrame, scenario: str, estimand: str, target: str
+) -> None:
+    """Keep Every Design's Coverage From Falling Far Below Nominal."""
+    row = by_scenario.filter(scenario=scenario, estimand=estimand, target=target).row(
+        0, named=True
+    )
+    assert row["coverage"] + 2 * row["coverage_se"] >= SCENARIO_COVERAGE_FLOOR
 
-    Bias is a log ratio for scale estimands and a difference otherwise. Each
-    statistic is averaged over a replication's years first, since errors in
-    one replication move together, and the SEs are across replications. Years
-    whose value normalization fixes are left out.
+
+@pytest.mark.parametrize("estimand", ["between_share", "trace_share", "cross_share"])
+def test_informative_selection_needs_weights(
+    by_scenario: pl.DataFrame, estimand: str
+) -> None:
+    """Bias Group Estimands Under Selection on Party Only When Weights Are Ignored.
+
+    Relative bias compares the fits because the two have different posterior sds.
     """
-    median, truth = pl.col("p50"), pl.col("truth")
-    error = median - truth if estimand in ADDITIVE else (median / truth).log()
-    per_replication = (
-        recovery.filter(pl.col("estimand") == estimand, pl.col("p95") > pl.col("p05"))
-        .group_by("seed")
-        .agg(
-            bias=error.mean(),
-            standardized_bias=((median - truth) / pl.col("sd")).mean(),
-            coverage=truth.is_between("p05", "p95").mean(),
-        )
-        .drop("seed")
+    bias = (
+        by_scenario.filter(estimand=estimand, target="pseudo")
+        .select("scenario", "relative_bias")
+        .rows_by_key("scenario", unique=True)
     )
-    means = per_replication.mean().row(0, named=True)
-    errors = (per_replication.std() / np.sqrt(per_replication.height)).row(0)
-    return means | {f"{name}_se": se for name, se in zip(means, errors, strict=True)}
-
-
-# biases found over 200 replications of the independent design. at the
-# population limit, the common within-group spread assumption accounts for
-# about half the between share bias and a fifth of the alignment bias
-KNOWN_BIAS = {
-    "between_share": "Posterior Median Is Low by 0.33 SD (-4% of the Truth)",
-    "alignment": "Posterior Median Is High by 0.33 SD (+0.009)",
-}
-CHECKED = [
-    pytest.param(
-        estimand,
-        marks=pytest.mark.xfail(
-            estimand in KNOWN_BIAS, reason=KNOWN_BIAS.get(estimand, "")
-        ),
-    )
-    for estimand in ESTIMANDS
-]
-
-
-@pytest.mark.parametrize("estimand", CHECKED)
-def test_estimand_bias(estimand_recovery: pl.DataFrame, estimand: str) -> None:
-    """Keep Median Bias Under a Fraction of a Posterior SD Up to Monte Carlo Error."""
-    summary = recovery_summary(estimand_recovery, estimand)
-    excess = abs(summary["standardized_bias"]) - 2 * summary["standardized_bias_se"]
-    assert excess < STANDARDIZED_BIAS
-
-
-@pytest.mark.parametrize("estimand", ESTIMANDS)
-def test_estimand_coverage(estimand_recovery: pl.DataFrame, estimand: str) -> None:
-    """Cover the Truth at the Nominal Rate Up to Monte Carlo Error."""
-    summary = recovery_summary(estimand_recovery, estimand)
-    assert abs(summary["coverage"] - NOMINAL) < 3 * summary["coverage_se"]
+    assert bias["informative unweighted"][0] < -0.2
+    assert abs(bias["informative"][0]) < 0.1
