@@ -19,9 +19,6 @@ SYMBOLS = {
     "trace": r"\mathrm{tr}\,\Sigma_t",
     "concentration": r"P(R_t)",
     "reinforcement": r"\gamma_t",
-    "within_term": r"\|W_t\|^2",
-    "between_term": r"\|B_t\|^2",
-    "cross_term": r"2\,\mathrm{tr}(W_t B_t)",
 }
 
 LABELS = {
@@ -92,21 +89,22 @@ def paths(
     )
 
 
+# words only: the estimands section ties each to its formula
 FACTORS = {
-    "squared_norm": f"Total ${SYMBOLS['squared_norm']}$",
-    "trace": f"Scale $({SYMBOLS['trace']})^2$",
-    "concentration": f"Concentration ${SYMBOLS['concentration']}$",
-    "reinforcement": f"Reinforcement ${SYMBOLS['reinforcement']}$",
+    "squared_norm": "Total",
+    "trace": "Scale",
+    "concentration": "Concentration",
+    "reinforcement": "Reinforcement",
 }
 
 # log changes are plotted as is and labeled by the percent change they imply
 PERCENTS = (-0.25, 0.0, 0.5, 1.0, 2.0, 3.0)
 
 TERMS = {
-    "squared_norm": FACTORS["squared_norm"],
-    "within_term": f"Within ${SYMBOLS['within_term']}$",
-    "between_term": f"Between ${SYMBOLS['between_term']}$",
-    "cross_term": f"Cross ${SYMBOLS['cross_term']}$",
+    "squared_norm": "Total",
+    "within_term": "Within",
+    "between_term": "Between",
+    "cross_term": "Cross",
 }
 
 
