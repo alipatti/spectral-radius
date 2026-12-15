@@ -19,8 +19,9 @@ SYMBOLS = {
     "trace": r"\mathrm{tr}\,\Sigma_t",
     "concentration": r"P(R_t)",
     "reinforcement": r"\gamma_t",
-    "between_share": r"\|B_t\|^2 / \|\Sigma_t\|^2",
-    "alignment": r"\cos\theta_t",
+    "within_term": r"\|W_t\|^2",
+    "between_term": r"\|B_t\|^2",
+    "cross_term": r"2\,\mathrm{tr}(W_t B_t)",
 }
 
 LABELS = {
@@ -101,52 +102,33 @@ FACTORS = {
 # log changes are plotted as is and labeled by the percent change they imply
 PERCENTS = (-0.25, 0.0, 0.5, 1.0, 2.0, 3.0)
 
-
-def decomposition(summary: pl.DataFrame) -> pn.ggplot:
-    """Plot Log Growth in the Squared Norm Above Its Three Factors."""
-    factors = pl.Enum(FACTORS.values())
-    panels = pl.Enum(["Total", "Factors"])
-    estimand = pl.col("estimand")
-    data = summary.filter(estimand.is_in(list(FACTORS))).with_columns(
-        estimand.replace_strict(FACTORS).cast(factors),
-        panel=pl.when(estimand == "squared_norm")
-        .then(pl.lit("Total"))
-        .otherwise(pl.lit("Factors"))
-        .cast(panels),
-    )
-    return (
-        pn.ggplot(data, pn.aes("year", "p50", color="estimand", fill="estimand"))
-        + pn.geom_hline(yintercept=0, **REFERENCE)
-        + pn.geom_ribbon(pn.aes(ymin="p05", ymax="p95"), alpha=0.3, color="none")
-        + pn.geom_line()
-        + pn.facet_wrap("panel", ncol=1, scales="free_y")
-        + pn.scale_y_continuous(
-            breaks=[math.log1p(p) for p in PERCENTS],
-            labels=[f"{p:+.0%}".replace("+0%", "0%") for p in PERCENTS],
-        )
-        + pn.scale_color_manual(ap.plot.palette())
-        + pn.scale_fill_manual(ap.plot.palette())
-        + THEME
-    )
-
-
-SPLIT = {
-    "between_share": r"Between $\|B_t\|^2$",
-    "cross_share": r"Cross $2\,\mathrm{tr}(W_t B_t)$",
-    "alignment": f"Alignment ${SYMBOLS['alignment']}$",
+TERMS = {
+    "squared_norm": FACTORS["squared_norm"],
+    "within_term": f"Within ${SYMBOLS['within_term']}$",
+    "between_term": f"Between ${SYMBOLS['between_term']}$",
+    "cross_term": f"Cross ${SYMBOLS['cross_term']}$",
 }
 
 
-def between_within(summary: pl.DataFrame) -> pn.ggplot:
-    """Plot the Between and Cross Shares of the Squared Norm Above the Alignment."""
-    terms = pl.Enum(SPLIT.values())
-    panels = pl.Enum([r"Share of $\|\Sigma_t\|^2$", "Alignment"])
+def _signed_percent(values: Sequence[float] | Sequence[str]) -> list[str]:
+    return [f"{float(value):+.0%}".replace("+0%", "0%") for value in values]
+
+
+def _total_and_parts(
+    summary: pl.DataFrame,
+    labels: dict[str, str],
+    parts: str,
+    scale: pn.scale_y_continuous,
+) -> pn.ggplot:
+    """Plot the Change in the Squared Norm Above the Parts That Add Up to It."""
+    names = pl.Enum(labels.values())
+    panels = pl.Enum(["Total", parts])
     estimand = pl.col("estimand")
-    data = summary.filter(estimand.is_in(list(SPLIT))).with_columns(
-        estimand.replace_strict(SPLIT).cast(terms),
-        panel=pl.when(estimand == "alignment")
-        .then(pl.lit(panels.categories[1]))
-        .otherwise(pl.lit(panels.categories[0]))
+    data = summary.filter(estimand.is_in(list(labels))).with_columns(
+        estimand.replace_strict(labels).cast(names),
+        panel=pl.when(estimand == "squared_norm")
+        .then(pl.lit("Total"))
+        .otherwise(pl.lit(parts))
         .cast(panels),
     )
     return (
@@ -155,9 +137,33 @@ def between_within(summary: pl.DataFrame) -> pn.ggplot:
         + pn.geom_ribbon(pn.aes(ymin="p05", ymax="p95"), alpha=0.3, color="none")
         + pn.geom_line()
         + pn.facet_wrap("panel", ncol=1, scales="free_y")
+        + scale
         + pn.scale_color_manual(ap.plot.palette())
         + pn.scale_fill_manual(ap.plot.palette())
         + THEME
+    )
+
+
+def decomposition(summary: pl.DataFrame) -> pn.ggplot:
+    """Plot Log Growth in the Squared Norm Above Its Three Factors."""
+    return _total_and_parts(
+        summary,
+        FACTORS,
+        "Factors",
+        pn.scale_y_continuous(
+            breaks=[math.log1p(p) for p in PERCENTS],
+            labels=_signed_percent(PERCENTS),
+        ),
+    )
+
+
+def between_within(summary: pl.DataFrame) -> pn.ggplot:
+    """Plot Growth in the Squared Norm Above Its Within, Between, and Cross Terms."""
+    return _total_and_parts(
+        summary,
+        TERMS,
+        "Terms",
+        pn.scale_y_continuous(labels=_signed_percent),
     )
 
 

@@ -18,8 +18,8 @@
   {
     image("/output/figures/gss-party.pdf")
     ali.figure-notes[
-      Shares of the squared norm from the between-party covariance $B_t$ and from its cross term with the within-party covariance $W_t$, and their alignment $cos theta_t$, for the GSS items in @fig:decomposition.
-      Estimates are corrected for noise in the party means.
+      Change since 1988 in the squared norm and in its within-party, between-party, and cross terms, as a share of the 1988 squared norm, for the GSS items in @fig:decomposition.
+      The terms' changes add up to the total's in every draw.
       Lines are posterior medians and bands are 90% intervals.
     ]
   },

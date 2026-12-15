@@ -89,7 +89,7 @@ The alignment rises as within-group disagreement rotates onto between-group disa
     image("/output/figures/gss-party-ellipses.pdf")
     ali.figure-notes[
       Within-party covariance $W_t$ around each party's mean, as in @fig:factor-ellipses.
-      Between covariances are corrected for noise in the group means.
+      Values are shares of $norm(Sigma_t)^2$, with between covariances corrected for noise in the group means.
       Items are #items("gss-party-ellipses").
     ]
   },

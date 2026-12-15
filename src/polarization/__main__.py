@@ -29,6 +29,7 @@ from polarization.reporting import (
     changes,
     estimand_draws,
     estimand_quantiles,
+    group_decomposition,
     group_draws,
     growth_summary,
     growth_table,
@@ -142,7 +143,7 @@ def figures() -> None:
         draws = pl.read_parquet(path)
 
         for (grouping,), subset in draws.partition_by("grouping", as_dict=True).items():
-            figure = between_within(yearly_summary(subset))
+            figure = between_within(yearly_summary(group_decomposition(subset)))
             name = f"{path.parent.name}-{grouping}"
             ap.plot.save_figure(figure, name, OUTPUT / "figures")
 

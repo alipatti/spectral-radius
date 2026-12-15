@@ -204,6 +204,9 @@ def group_statistics(
     cross = shared - squared_between
     within = norm - 2 * shared + squared_between
     return {
+        "within_term": within,
+        "between_term": squared_between,
+        "cross_term": 2 * cross,
         "between_share": squared_between / norm,
         "within_share": within / norm,
         "cross_share": 2 * cross / norm,
@@ -359,6 +362,31 @@ def decomposition(draws: pl.DataFrame) -> pl.DataFrame:
     base = value.sort_by("year").first().over(_keys(draws, "year"))
     return draws.filter(pl.col("estimand").is_in(list(DECOMPOSITION))).with_columns(
         value - base
+    )
+
+
+# the squared norm is the sum of these, and the correction keeps that exact,
+# since every term is corrected with the same multipliers
+GROUP_TERMS = ("within_term", "between_term", "cross_term")
+
+
+def group_decomposition(draws: pl.DataFrame) -> pl.DataFrame:
+    """Split Each Draw's Growth in the Squared Norm Into Additive Terms.
+
+    Growth is the change since the base year as a share of the base year's
+    squared norm, for the norm and for each term, so the terms add up to it.
+    """
+    estimand, value, year = pl.col("estimand"), pl.col("value"), pl.col("year")
+    terms = draws.filter(estimand.is_in(GROUP_TERMS))
+    keys = _keys(terms, "estimand")
+    norm = terms.group_by(keys).agg(value.sum(), estimand=pl.lit("squared_norm"))
+    stacked = pl.concat((terms, norm.select(terms.columns)))
+    by_draw = _keys(stacked, "estimand", "year")
+    first = year == year.min()
+    base_norm = value.filter(first & (estimand == "squared_norm")).first()
+    base = value.filter(first).first()
+    return stacked.with_columns(
+        (value - base.over(*by_draw, "estimand")) / base_norm.over(by_draw)
     )
 
 
