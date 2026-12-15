@@ -31,14 +31,12 @@
 
 #figure(
   {
-    image("/output/figures/gss-levels.pdf")
+    image("/output/figures/gss-shares.pdf")
     ali.figure-notes[
-      Levels behind @fig:decomposition.
-      The top row is each factor of the squared norm, with scale as the mean latent variance in 1988 units.
-      The bottom row is each term's share of $norm(Sigma_t)^2 = norm(W_t)^2 + norm(B_t)^2 + 2 inner(W_t, B_t)$, and the shares add up to one.
-      Each panel has its own vertical axis.
+      Shares of the squared norm in @fig:total from the between-party term $norm(B_t)^2$ and the cross term $2 inner(W_t, B_t)$.
+      The within-party term $norm(W_t)^2$ is the rest.
       Lines are posterior medians and bands are 90% intervals.
     ]
   },
-  caption: [Levels of the Factors and Party Terms],
-) <fig:levels>
+  caption: [Between and Within Parties],
+) <fig:shares>

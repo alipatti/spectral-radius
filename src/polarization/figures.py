@@ -96,7 +96,8 @@ FACTORS = {
     "reinforcement": "Reinforcement",
 }
 TERMS = {"within_term": "Within", "between_term": "Between", "cross_term": "Cross"}
-SHARES = {"within_share": "Within", "between_share": "Between", "cross_share": "Cross"}
+# within is the rest, and would flatten these on a shared axis
+SHARES = {"between_share": "Between", "cross_share": "Cross"}
 
 # log changes are plotted as is and labeled by the percent change they imply
 PERCENTS = (-0.25, 0.0, 0.5, 1.0, 2.0, 3.0)
@@ -107,12 +108,12 @@ LOG_PERCENT = pn.scale_y_continuous(
 DECOMPOSITION_HEIGHT = 2.4
 
 
-def _bands(data: pl.DataFrame, zero: bool = True) -> pn.ggplot:
+def _bands(data: pl.DataFrame) -> pn.ggplot:
     """Draw Each Year's Median and 90% Band in One Color, Over a Zero Line."""
     color = ap.plot.palette()[0]
     return (
         pn.ggplot(data, pn.aes("year", "p50"))
-        + (pn.geom_hline(yintercept=0, **REFERENCE) if zero else [])
+        + pn.geom_hline(yintercept=0, **REFERENCE)
         + pn.geom_ribbon(pn.aes(ymin="p05", ymax="p95"), fill=color, alpha=0.3)
         + pn.geom_line(color=color)
         + THEME
@@ -134,7 +135,6 @@ def _small_multiples(
     scale: pn.scale_y_continuous,
     scales: Literal["fixed", "free_y"] = "fixed",
     nrow: int = 1,
-    zero: bool = True,
 ) -> pn.ggplot:
     """Give Each Estimand Its Own Panel, on a Shared Axis Unless `scales` Frees It."""
     names = pl.Enum(labels.values())
@@ -143,7 +143,7 @@ def _small_multiples(
         estimand.replace_strict(labels).cast(names)
     )
     return (
-        _bands(data, zero)
+        _bands(data)
         + pn.facet_wrap("estimand", nrow=nrow, scales=scales)
         + scale
         + pn.theme(figure_size=(6.5, nrow * DECOMPOSITION_HEIGHT))
@@ -160,18 +160,12 @@ def decomposition(factors: pl.DataFrame, terms: pl.DataFrame) -> pn.ggplot:
     )
 
 
-def levels(factors: pl.DataFrame, shares: pl.DataFrame) -> pn.ggplot:
-    """Plot the Level of Each Factor, Then Each Term's Share of the Squared Norm.
-
-    Levels differ in units, so each panel has its own axis.
-    """
+def shares(summary: pl.DataFrame) -> pn.ggplot:
+    """Plot the Between and Cross Shares of the Squared Norm on a Shared Axis."""
     return _small_multiples(
-        pl.concat((factors, shares), how="diagonal_relaxed"),
-        FACTORS | SHARES,
-        pn.scale_y_continuous(),
-        scales="free_y",
-        nrow=2,
-        zero=False,
+        summary,
+        SHARES,
+        pn.scale_y_continuous(labels=lambda values: [f"{v:.0%}" for v in values]),
     )
 
 

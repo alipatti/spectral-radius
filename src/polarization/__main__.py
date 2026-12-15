@@ -26,8 +26,8 @@ from polarization.estimators.correction import Correction
 from polarization.figures import (
     decomposition,
     growth_intervals,
-    levels,
     paths,
+    shares,
     total,
 )
 from polarization.latent import LatentFit
@@ -35,7 +35,6 @@ from polarization.reporting import (
     changes,
     estimand_draws,
     estimand_quantiles,
-    factor_levels,
     group_decomposition,
     group_draws,
     growth_summary,
@@ -87,7 +86,7 @@ ELLIPSES: dict[str, tuple[Source, Layout, tuple[Pair, ...]]] = {
     ),
 }
 
-# the second rows of the decomposition and levels figures split the norm by this cut
+# the decomposition's second row and the shares figure split the norm by this cut
 DECOMPOSITION_GROUPING = "party"
 
 app = App(help="Fit the latent covariance model and its robustness checks.")
@@ -154,9 +153,7 @@ def figures() -> None:
             "decomposition": decomposition(
                 summary, yearly_summary(group_decomposition(groups))
             ),
-            "levels": levels(
-                yearly_summary(factor_levels(draws)), yearly_summary(groups)
-            ),
+            "shares": shares(yearly_summary(groups)),
         }
 
         for name, figure in figures.items():

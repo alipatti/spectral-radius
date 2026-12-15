@@ -12,8 +12,8 @@ from polarization.figures import (
     TERMS,
     decomposition,
     growth_intervals,
-    levels,
     paths,
+    shares,
     total,
 )
 
@@ -58,9 +58,9 @@ def _summary(estimands: Iterable[str]) -> pl.DataFrame:
     [
         total(_summary(["squared_norm"])),
         decomposition(_summary(FACTORS), _summary(TERMS)),
-        levels(_summary(FACTORS), _summary(SHARES)),
+        shares(_summary(SHARES)),
     ],
-    ids=["total", "decomposition", "levels"],
+    ids=["total", "decomposition", "shares"],
 )
 def test_summary_figures_render(figure: pn.ggplot, tmp_path: Path) -> None:
     """Render Each Figure of Yearly Summaries."""
