@@ -395,6 +395,20 @@ def group_decomposition(draws: pl.DataFrame) -> pl.DataFrame:
     )
 
 
+def factor_levels(draws: pl.DataFrame) -> pl.DataFrame:
+    """Keep Each Draw's Factors, With the Trace Over Its Base-Year Value.
+
+    The base year has unit variances, so the scaled trace is the mean latent
+    variance in base-year units.
+    """
+    estimand, value, year = pl.col("estimand"), pl.col("value"), pl.col("year")
+    base = value.filter(year == year.min()).first().over(_keys(draws, "year"))
+    factors = draws.filter(estimand.is_in(("trace", "concentration", "reinforcement")))
+    return factors.with_columns(
+        pl.when(estimand == "trace").then(value / base).otherwise(value)
+    )
+
+
 def yearly_summary(draws: pl.DataFrame) -> pl.DataFrame:
     """Summarize Draws by Their 5th, 50th, and 95th Percentiles."""
     value = pl.col("value")

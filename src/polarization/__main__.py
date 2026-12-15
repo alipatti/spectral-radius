@@ -24,9 +24,9 @@ from polarization.ellipses import (
 )
 from polarization.estimators.correction import Correction
 from polarization.figures import (
-    between_within,
     decomposition,
     growth_intervals,
+    levels,
     paths,
     total,
 )
@@ -35,6 +35,7 @@ from polarization.reporting import (
     changes,
     estimand_draws,
     estimand_quantiles,
+    factor_levels,
     group_decomposition,
     group_draws,
     growth_summary,
@@ -86,7 +87,7 @@ ELLIPSES: dict[str, tuple[Source, Layout, tuple[Pair, ...]]] = {
     ),
 }
 
-# the second row of the decomposition splits growth by this cut
+# the second rows of the decomposition and levels figures split the norm by this cut
 DECOMPOSITION_GROUPING = "party"
 
 app = App(help="Fit the latent covariance model and its robustness checks.")
@@ -143,21 +144,19 @@ def figures() -> None:
 
     for directory in sorted(path.parent for path in OUTPUT.glob("*/draws.parquet")):
         source = directory.name
-        summary = yearly_summary(
-            decompose(pl.read_parquet(directory / "draws.parquet"))
+        draws = pl.read_parquet(directory / "draws.parquet")
+        summary = yearly_summary(decompose(draws))
+        groups = pl.read_parquet(directory / "groups.parquet").filter(
+            grouping=DECOMPOSITION_GROUPING
         )
-        groups = pl.read_parquet(directory / "groups.parquet")
-        terms = groups.filter(grouping=DECOMPOSITION_GROUPING)
         figures = {
             "total": total(summary),
             "decomposition": decomposition(
-                summary, yearly_summary(group_decomposition(terms))
+                summary, yearly_summary(group_decomposition(groups))
             ),
-        } | {
-            grouping: between_within(yearly_summary(subset))
-            for (grouping,), subset in groups.partition_by(
-                "grouping", as_dict=True
-            ).items()
+            "levels": levels(
+                yearly_summary(factor_levels(draws)), yearly_summary(groups)
+            ),
         }
 
         for name, figure in figures.items():

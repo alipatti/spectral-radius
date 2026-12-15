@@ -159,14 +159,17 @@ def decomposition(factors: pl.DataFrame, terms: pl.DataFrame) -> pn.ggplot:
     )
 
 
-def between_within(summary: pl.DataFrame) -> pn.ggplot:
-    """Plot the Within, Between, and Cross Shares of the Squared Norm."""
+def levels(factors: pl.DataFrame, shares: pl.DataFrame) -> pn.ggplot:
+    """Plot the Level of Each Factor, Then Each Term's Share of the Squared Norm.
+
+    Levels differ in units, so each panel has its own axis.
+    """
     return _small_multiples(
-        summary,
-        SHARES,
-        pn.scale_y_continuous(labels=lambda values: [f"{v:.0%}" for v in values]),
-        # within is most of the norm, so a shared axis would flatten the others
+        pl.concat((factors, shares), how="diagonal_relaxed"),
+        FACTORS | SHARES,
+        pn.scale_y_continuous(),
         scales="free_y",
+        nrow=2,
     )
 
 
