@@ -47,7 +47,12 @@ BIAS: dict[tuple[str, str, str], Band] = {
     # against the earlier analytic correction, against both targets and for
     # the mean too, since it also corrects the covariance of correlations and
     # group means. it removed the alignment bias (+0.29 and +0.34), and the
-    # 1/n correlation penalty halved the concentration bias (-0.18 to -0.11)
+    # 1/n correlation penalty halved the concentration bias (-0.18 to -0.11).
+    # the iterated bootstrap moves no pooled bias by more than 0.04 from the
+    # one-step's in any population, since the quartic term it adds matters
+    # only near a zero between norm, so these bands stand. with no correction,
+    # between share sits at -0.10 and -0.22, trace share at +0.13 and +0.02,
+    # and concentration at +0.33 (+0.57 in the realistic population)
     ("base", "between_share", "pseudo"): (-0.45, -0.1),
     ("base", "between_share", "truth"): (-0.55, -0.2),
     ("base", "cross_share", "truth"): (-0.4, 0.05),

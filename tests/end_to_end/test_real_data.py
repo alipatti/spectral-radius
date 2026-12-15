@@ -34,22 +34,25 @@ CACHED = {
 DRAWS = 4000
 SHUFFLES = 19
 
-# z is the jackknife's median less the bootstrap's over the bootstrap's
-# posterior sd, by year. an earlier gss comparison gave mean |z| of at most
-# 0.14 per estimand and a largest |z| of 0.45. when these bands were set, gss
-# gave at most 0.16 (fixed-binary norm) and 0.38 (alignment) and anes 0.05
-# and 0.12. the bands leave room for monte carlo error in the medians, about
-# 0.03 sd, and for a third of a sd in one year
+# z is the jackknife's median less the default's over the default's posterior
+# sd, by year. these bands were set against the one-step bootstrap, when gss
+# gave mean |z| of at most 0.16 (fixed-binary norm) and a largest |z| of 0.38
+# (alignment) and anes 0.05 and 0.12. against the iterated bootstrap, gss
+# gives 0.16 (fixed-binary norm) and 0.46 (alignment) and anes 0.05 and 0.13.
+# the bands leave room for monte carlo error in the medians, about 0.03 sd,
+# and for a third of a sd in one year
 MEAN_TOLERANCE = 0.2
 MAX_TOLERANCE = 0.6
 
 # shuffled between shares, in posterior sds of the shuffled fits. the squared
-# between norm is quartic in the group means, and a one-step bootstrap
-# correction is exact only for quadratics: for f = d^4 with d = 0 and noise
-# variance v it leaves -6 v^2, about -0.6 sd. gss sat at -1.05 and anes at
-# -0.73 when this band was set, which is -0.00018 and -0.00003 in share
-# units against real shares of 0.0094 and 0.13
-NULL_BAND = (-1.5, 0.25)
+# between norm is quartic in the group means. the one-step bootstrap is exact
+# only for quadratics, and for f = d^4 at d = 0 with noise variance v it
+# leaves -6 v^2: gss sat at -1.05 and anes at -0.73 under it. the iterated
+# bootstrap is exact through quartics and gives -0.18 and -0.00, against
+# +0.61 and +0.40 with no correction. the band excludes all four of those
+# values. the share is a ratio, not a polynomial, which may leave
+# the small gss residual
+NULL_BAND = (-0.35, 0.35)
 
 
 @cache
