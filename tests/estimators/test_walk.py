@@ -276,7 +276,9 @@ def test_walk_uses_labeled_scale_observations(first_stage: FirstStage) -> None:
     )
 
     kernels, _, _ = project_kernels(
-        np.stack([k.corrected for k in first_stage.kernels[:-1]])
+        np.stack(
+            [k.corrected(first_stage.correction) for k in first_stage.kernels[:-1]]
+        )
     )
     prior = WalkPrior(first_stage.years, kernels)
     theta = np.log([0.1, 0.2])

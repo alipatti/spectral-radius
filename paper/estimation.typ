@@ -97,10 +97,18 @@ I condition the walk on per-year estimates, for now using only the GSS items ask
   $
   where $psi_(t c)$ is the total influence of cluster $c$, centered within strata.
   One multiplier vector moves the correlations, shares, and means together, since they come from the same respondents.
-  At posterior draw $s$ of the scales, the bias estimate is $b = EE^*(f(s, theta_t^*)) - f(s, hat(theta)_t)$ @efron-tibshirani-1993-bootstrap[ch. 10].
+  At posterior draw $s$ of the scales, the one-step bias estimate is $b_1 = EE^*(f(s, theta_t^*)) - f(s, hat(theta)_t)$ @efron-tibshirani-1993-bootstrap[ch. 10].
+  It is exact only for quadratic $f$, and $norm(B)^2$ is quartic in the group means.
+  I therefore iterate the bootstrap once @hall-martin-1988-iteration @hall-1992-bootstrap.
+  With the first-stage covariance held fixed, a second-level draw around $theta_t^*$ is distributed as $theta_t^(**) = hat(theta)_t + sqrt(2) sum_c e_c psi_(t c)$, and the iterated bias estimate is
+  $
+    b = 3 b_1 - (EE^(**)(f(s, theta_t^(**))) - f(s, hat(theta)_t)),
+  $
+  which is exact for polynomials of degree four under Gaussian noise.
+  Equivalently, the corrected estimate $f(s, hat(theta)_t) - b$ is the SIMEX estimate that adds the first-stage noise once and twice and extrapolates quadratically to removing it once @cook-stefanski-1994-simex.
   I average $b$ over the posterior draws, giving one shift per functional and year, and report the draws
   $
-    f(s, theta_t^*) - 2 b,
+    f(s, theta_t^*) - b_1 - b,
   $
   which center on the corrected estimate $f(s, hat(theta)_t) - b$ with the bootstrap's spread.
 

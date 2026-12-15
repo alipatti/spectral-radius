@@ -4,7 +4,7 @@ from functools import cached_property
 import numpy as np
 
 from polarization.data.design import SurveyYear, jackknife_bias
-from polarization.estimators.correction import Estimate, variance
+from polarization.estimators.correction import Correction, Estimate, variance
 from polarization.estimators.correlations import fitted_pairs
 from polarization.estimators.thresholds import CutInfluence, ItemFit
 from polarization.estimators.walk import ScaleObservations
@@ -76,7 +76,7 @@ class KernelFit:
     replicates: np.ndarray
     """Pair correlations refit under each jackknife replicate, if any."""
     coefficients: np.ndarray | None
-    """Jackknife bias coefficients, None under the bootstrap."""
+    """Jackknife bias coefficients, None under other corrections."""
 
     @cached_property
     def variance(self) -> np.ndarray:
@@ -94,19 +94,24 @@ class KernelFit:
         matrix[..., self.left, self.right] = matrix[..., self.right, self.left] = pairs
         return matrix
 
-    @property
-    def corrected(self) -> np.ndarray:
+    def corrected(self, correction: Correction) -> np.ndarray:
         """Bias-Corrected Squared Correlations.
 
-        Under the bootstrap, the mean square of the multiplier draws exceeds
-        the plug-in square by exactly the sampling variance.
+        The mean square of the multiplier draws exceeds the plug-in square by
+        exactly the sampling variance. A square is quadratic, so both bootstrap
+        corrections subtract just this variance.
         """
         squared = self.rho**2
 
-        if self.coefficients is None:
-            return self.matrix(squared - self.variance)
+        match correction:
+            case "iterated" | "bootstrap":
+                bias = self.variance
+            case "jackknife":
+                assert self.coefficients is not None
+                bias = jackknife_bias(self.replicates**2, squared, self.coefficients)
+            case "none":
+                bias = 0
 
-        bias = jackknife_bias(self.replicates**2, squared, self.coefficients)
         return self.matrix(squared - bias)
 
 

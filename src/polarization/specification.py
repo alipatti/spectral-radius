@@ -34,9 +34,10 @@ class Spec:
     """Items removed from the survey."""
     free: tuple[str, ...] = ()
     """Items kept with year-specific cuts and no scale observation."""
-    correction: Correction = "bootstrap"
-    """Estimate of first-stage bias: the multiplier bootstrap or, as a
-    robustness check, the grouped jackknife."""
+    correction: Correction = "iterated"
+    """Estimate of first-stage bias: the iterated multiplier bootstrap or, as a
+    robustness check, the grouped jackknife. The one-step bootstrap and no
+    correction serve as comparisons."""
 
 
 BASELINE = Spec()

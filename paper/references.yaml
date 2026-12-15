@@ -82,6 +82,18 @@ boxell-gentzkow-shapiro-2024-cross-country:
     volume: 106
     issue: 2
 
+cook-stefanski-1994-simex:
+  type: article
+  title: Simulation-Extrapolation Estimation in Parametric Measurement Error Models
+  author: ["Cook, J. R.", "Stefanski, L. A."]
+  date: 1994
+  page-range: 1314-1328
+  parent:
+    type: periodical
+    title: Journal of the American Statistical Association
+    volume: 89
+    issue: 428
+
 dellaposta-2020-pluralistic-collapse:
   type: article
   title: "Pluralistic Collapse: The “Oil Spill” Model of Mass Opinion Polarization"
@@ -175,6 +187,25 @@ gentzkow-shapiro-taddy-2019-congressional-speech:
     type: periodical
     title: Econometrica
     volume: 87
+    issue: 4
+
+hall-1992-bootstrap:
+  type: book
+  title: The Bootstrap and Edgeworth Expansion
+  author: ["Hall, Peter"]
+  date: 1992
+  publisher: Springer
+
+hall-martin-1988-iteration:
+  type: article
+  title: On Bootstrap Resampling and Iteration
+  author: ["Hall, Peter", "Martin, Michael A."]
+  date: 1988
+  page-range: 661-671
+  parent:
+    type: periodical
+    title: Biometrika
+    volume: 75
     issue: 4
 
 hare-2022-constrained-citizens:

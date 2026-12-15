@@ -105,7 +105,7 @@ def _between_trace(
 
 @pytest.mark.parametrize(
     "correction",
-    ["bootstrap", pytest.param("jackknife", marks=pytest.mark.slow)],
+    ["iterated", "bootstrap", pytest.param("jackknife", marks=pytest.mark.slow)],
 )
 def test_unrelated_party_centers_on_zero(correction: Correction) -> None:
     """Center the Corrected Between Variance Near Zero When Party Is Unrelated."""
@@ -134,8 +134,9 @@ def test_unrelated_party_centers_on_zero(correction: Correction) -> None:
                 statistic,
                 np.zeros((1000, len(fit.means.T))),
                 fit.estimates,
-                stage.coefficients,
                 rng,
+                correction,
+                stage.coefficients,
             )
             corrected.append(draws["trace"].mean())
 

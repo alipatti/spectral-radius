@@ -77,7 +77,9 @@ def test_correlation_variance_calibration(
         covariance.append(
             [k.influences[:, 0] @ k.influences[:, 1] for k in stage.kernels]
         )
-        kernels.append(np.stack([k.corrected[a, b] for k in stage.kernels]))
+        kernels.append(
+            np.stack([k.corrected(stage.correction)[a, b] for k in stage.kernels])
+        )
 
     centered = rho - np.mean(rho, axis=0)
     correction = len(rho) / (len(rho) - 1)

@@ -62,7 +62,7 @@ def fit_walk(
 ) -> TwoStageFit:
     """Condition the Scale Walk on a Fitted First Stage."""
     projected, minimum, distances = project_kernels(
-        np.stack([k.corrected for k in first_stage.kernels])
+        np.stack([k.corrected(first_stage.correction) for k in first_stage.kernels])
     )
     prior = WalkPrior(first_stage.years, projected[:-1])
     model = WalkModel(prior, first_stage.scales)
@@ -76,7 +76,7 @@ def fit_two_stage(
     rng: np.random.Generator,
     *,
     hyper_draws: int = 4096,
-    correction: Correction = "bootstrap",
+    correction: Correction = "iterated",
 ) -> TwoStageFit:
     """Fit the Two-Stage Estimator to a Balanced Survey."""
     return fit_walk(

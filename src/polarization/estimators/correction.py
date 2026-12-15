@@ -7,15 +7,23 @@ multipliers perturbs all of them together, as a design-based multiplier
 bootstrap (Kline and Santos 2012).
 
 A functional f evaluated at noisy estimates is biased, as a squared correlation
-overstates its square. Two estimates of the bias b share the rest of the code:
+overstates its square. Four estimates of the bias b share the rest of the code:
 
-- "bootstrap" (the default): b is the mean of f at the multiplier draws less f
-  at the estimates (Efron and Tibshirani 1993, ch. 10).
+- "iterated" (the default): the double bootstrap b = 3 (E* f* - f) - (E** f**
+  - f), so that f - b = 3 f - 3 E* f* + E** f** (Hall and Martin 1988; Hall
+  1992). With Gaussian multipliers and a fixed variance V, the
+  second-level draw is the estimate plus Gaussian noise of variance 2 V, so
+  E** f** is a draw with multipliers scaled by sqrt 2. This correction equals
+  SIMEX with noise multiples 1 and 2 and a quadratic extrapolation to -1
+  (Cook and Stefanski 1994), and it is exact for polynomials of degree 4.
+- "bootstrap": the one-step b = E* f* - f (Efron and Tibshirani 1993, ch.
+  10), exact only for quadratics. For f = d^4 at d = 0 it leaves -6 v^2.
 - "jackknife": b is the grouped jackknife estimate sum_r c_r (f_r - f) from
   refits that each delete one random group of clusters (Kott 2001).
+- "none": b = 0, the plug-in, as a comparison.
 
 Each draw is f at the draw's scales, less b, plus the draw's centered
-multiplier noise. Both corrections average b over the posterior scale draws,
+multiplier noise. Every correction averages b over the posterior scale draws,
 giving one shift per functional and year.
 """
 
@@ -27,7 +35,7 @@ import numpy as np
 
 from polarization.data.design import jackknife_bias
 
-type Correction = Literal["bootstrap", "jackknife"]
+type Correction = Literal["iterated", "bootstrap", "jackknife", "none"]
 type Statistic = Callable[..., dict[str, np.ndarray]]
 
 BATCH = 128
@@ -67,16 +75,20 @@ def evaluate(
     statistic: Statistic,
     log_scales: np.ndarray,
     estimates: Sequence[Estimate],
-    coefficients: np.ndarray | None,
     rng: np.random.Generator,
+    correction: Correction = "iterated",
+    coefficients: np.ndarray | None = None,
 ) -> dict[str, Evaluation]:
     """Evaluate a Plug-In Statistic at Each Scale Draw With Its Bias.
 
     `statistic` maps `(log_scales, *values)` to named arrays and broadcasts
-    over leading axes. Jackknife `coefficients` give each draw the jackknife
-    bias at its scales. Without them, the bootstrap bias at a draw is its
-    multiplier noise, which only its mean over draws estimates. Any NaN
-    evaluation raises, since dropping it would bias the correction.
+    over leading axes. The jackknife's `coefficients` give each draw the
+    jackknife bias at its scales. A bootstrap bias at a draw is built from its
+    multiplier noise, which only its mean over draws estimates. The iterated
+    correction's second-level draw reuses the first level's multipliers scaled
+    by sqrt 2, which leaves its mean unchanged and cancels much of its Monte
+    Carlo error. Any NaN evaluation raises, since dropping it would bias the
+    correction.
     """
     rows = len(estimates[0].influences)
     values = tuple(estimate.value for estimate in estimates)
@@ -88,7 +100,12 @@ def evaluate(
         point = statistic(chunk, *values)
         noisy = statistic(chunk, *(e.perturb(multipliers) for e in estimates))
 
-        if coefficients is not None:
+        if correction == "iterated":
+            doubled = statistic(
+                chunk, *(e.perturb(np.sqrt(2) * multipliers) for e in estimates)
+            )
+
+        if correction == "jackknife":
             replicated = statistic(
                 chunk[None], *(e.replicates[:, None] for e in estimates)
             )
@@ -96,15 +113,24 @@ def evaluate(
         for name, value in point.items():
             value = np.broadcast_to(value, len(chunk))
             noise = noisy[name] - value
-            bias = (
-                noise
-                if coefficients is None
-                else jackknife_bias(
-                    np.broadcast_to(replicated[name], (len(coefficients), len(chunk))),
-                    value,
-                    coefficients,
-                )
-            )
+
+            match correction:
+                case "iterated":
+                    bias = 3 * noise - (doubled[name] - value)
+                case "bootstrap":
+                    bias = noise
+                case "jackknife":
+                    assert coefficients is not None
+                    bias = jackknife_bias(
+                        np.broadcast_to(
+                            replicated[name], (len(coefficients), len(chunk))
+                        ),
+                        value,
+                        coefficients,
+                    )
+                case "none":
+                    bias = np.zeros_like(noise)
+
             parts.setdefault(name, []).append((value, noise, bias))
 
     results = {}
@@ -124,13 +150,15 @@ def corrected_draws(
     statistic: Statistic,
     log_scales: np.ndarray,
     estimates: Sequence[Estimate],
-    coefficients: np.ndarray | None,
     rng: np.random.Generator,
+    correction: Correction = "iterated",
+    coefficients: np.ndarray | None = None,
 ) -> dict[str, np.ndarray]:
     """Draw a Bias-Corrected Plug-In Statistic at Each Posterior Scale Draw."""
+    evaluations = evaluate(
+        statistic, log_scales, estimates, rng, correction, coefficients
+    )
     return {
         name: e.value + e.noise - e.noise.mean() - e.bias.mean()
-        for name, e in evaluate(
-            statistic, log_scales, estimates, coefficients, rng
-        ).items()
+        for name, e in evaluations.items()
     }

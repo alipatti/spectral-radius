@@ -72,14 +72,14 @@ def summaries(source: Source, correction: Correction) -> pl.DataFrame:
 
 
 def agreement(source: Source) -> pl.DataFrame:
-    """Standardize the Jackknife's Medians Against the Bootstrap's by Year.
+    """Standardize the Jackknife's Medians Against the Default's by Year.
 
     Years whose value normalization fixes, such as the base year's trace and
     reinforcement, have no spread and are left out.
     """
     keys = ["grouping", "year", "estimand"]
     return (
-        summaries(source, "bootstrap")
+        summaries(source, "iterated")
         .join(
             summaries(source, "jackknife"),
             on=keys,
@@ -156,7 +156,7 @@ def source(request: pytest.FixtureRequest) -> Source:
 
 
 def test_corrections_agree(source: Source) -> None:
-    """Keep the Jackknife Within Tolerance of the Bootstrap for Every Estimand."""
+    """Keep the Jackknife Within Tolerance of the Default for Every Estimand."""
     table = agreement_table(source)
     assert (table["mean_abs_z"] <= MEAN_TOLERANCE).all(), table
     assert (table["max_abs_z"] <= MAX_TOLERANCE).all(), table

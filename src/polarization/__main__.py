@@ -64,10 +64,10 @@ app = App(help="Fit the latent covariance model and its robustness checks.")
 
 
 @app.command(name="fit")
-def fit_headline(source: Source = "gss", correction: Correction = "bootstrap") -> None:
+def fit_headline(source: Source = "gss", correction: Correction = "iterated") -> None:
     """Fit the Headline Spec and Write Posterior Summaries.
 
-    The jackknife correction writes next to the headline, as a robustness check.
+    Other corrections write next to the headline, as robustness checks.
     """
     load, baseline = SOURCES[source]
     rng = np.random.default_rng(1988)
@@ -76,7 +76,7 @@ def fit_headline(source: Source = "gss", correction: Correction = "bootstrap") -
     result, groups = cached_fit(source, survey, spec, rng)
     stage = result.first_stage
     directory = OUTPUT / (
-        source if correction == "bootstrap" else f"{source}-{correction}"
+        source if correction == "iterated" else f"{source}-{correction}"
     )
     directory.mkdir(parents=True, exist_ok=True)
     estimand_quantiles(result, rng).write_csv(directory / "estimands.csv")

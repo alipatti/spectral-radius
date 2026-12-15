@@ -1,10 +1,10 @@
 """Check That the Grouped Jackknife Recovers the Targets in Two Designs.
 
-The full recovery suite runs every scenario under the default bootstrap
-correction. This reduced check fits the first replications of one unclustered
-and one stratified, clustered scenario with the jackknife, enough to show that
-its estimates center on the truth and pseudo-truth and agree with the
-bootstrap's.
+The full recovery suite runs every scenario under the default iterated
+bootstrap correction. This reduced check fits the first replications of one
+unclustered and one stratified, clustered scenario with the jackknife, enough
+to show that its estimates center on the truth and pseudo-truth and agree with
+the iterated bootstrap's.
 """
 
 import polars as pl
@@ -61,15 +61,15 @@ AGREEMENT = 0.1
 
 @pytest.fixture(scope="module")
 def paired() -> pl.DataFrame:
-    """Line Up Each Seed-Year's Bootstrap and Jackknife Medians."""
+    """Line Up Each Seed-Year's Iterated Bootstrap and Jackknife Medians."""
     keys = ["scenario", "seed", "year", "estimand", "target"]
     estimands = {
         correction: recovery(SCENARIOS, REPLICATIONS, correction)[0]
         .filter(pl.col("estimand").is_in(GROUP_ESTIMANDS), target="pseudo")
         .select(*keys, "p50", "sd")
-        for correction in ("bootstrap", "jackknife")
+        for correction in ("iterated", "jackknife")
     }
-    return estimands["bootstrap"].join(
+    return estimands["iterated"].join(
         estimands["jackknife"], on=keys, suffix="_jackknife", validate="1:1"
     )
 

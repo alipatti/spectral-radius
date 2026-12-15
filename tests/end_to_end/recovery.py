@@ -135,7 +135,7 @@ SCENARIOS = {
 
 
 def posterior_summary(
-    survey: Survey, seed: int, correction: Correction = "bootstrap"
+    survey: Survey, seed: int, correction: Correction = "iterated"
 ) -> tuple[pl.DataFrame, TwoStageFit]:
     """Fit Both Stages and the Party Means, Then Summarize Each Estimand's Draws.
 
@@ -179,7 +179,7 @@ class Replication:
 
 @cache
 def run_replication(
-    name: str, seed: int, correction: Correction = "bootstrap"
+    name: str, seed: int, correction: Correction = "iterated"
 ) -> Replication:
     """Simulate One Survey, Fit It, and Line Its Summaries Up With the Targets."""
     scenario = SCENARIOS[name]
@@ -230,7 +230,7 @@ def run_replication(
 
 
 def replicate(
-    name: str, replications: int, correction: Correction = "bootstrap"
+    name: str, replications: int, correction: Correction = "iterated"
 ) -> tuple[Replication, ...]:
     """Run the First Replications of a Scenario on Its Own Seeds.
 
@@ -243,7 +243,7 @@ def replicate(
 def recovery(
     names: Iterable[str],
     replications: int | None = None,
-    correction: Correction = "bootstrap",
+    correction: Correction = "iterated",
 ) -> tuple[pl.DataFrame, pl.DataFrame]:
     """Stack the Estimand Summaries and Walk Checks of Several Scenarios.
 

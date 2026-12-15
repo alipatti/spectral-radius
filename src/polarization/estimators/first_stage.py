@@ -32,8 +32,10 @@ class FirstStage:
     scales: ScaleObservations
     projections: tuple[CutProjection, ...]
     """Each year's map from cut parameters to shared influence rows."""
+    correction: Correction = "iterated"
+    """Estimate of the bias of plug-in functionals."""
     replicates: Replicates | None = None
-    """Jackknife replicates, None under the bootstrap."""
+    """Jackknife replicates, None under other corrections."""
     replicate_thresholds: tuple[dict[str, ItemFit], ...] = ()
     """Thresholds refit under each jackknife replicate."""
 
@@ -46,7 +48,7 @@ def fit_first_stage(
     survey: Survey,
     free_items: Collection[str] = (),
     *,
-    correction: Correction = "bootstrap",
+    correction: Correction = "iterated",
 ) -> FirstStage:
     """Fit Balanced Item and Pair Margins and the Joint Scale Sandwich.
 
@@ -117,6 +119,7 @@ def fit_first_stage(
         kernels,
         scales,
         projections,
+        correction,
         replicates,
         tuple(fits for fits, _ in refits),
     )

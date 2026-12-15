@@ -80,7 +80,7 @@ def _kernel_statistics(
 def _year_draws(
     log_scales: np.ndarray,
     kernel: KernelFit,
-    coefficients: np.ndarray | None,
+    stage: FirstStage,
     identifying: np.ndarray,
     rng: np.random.Generator,
 ) -> dict[str, np.ndarray]:
@@ -96,7 +96,12 @@ def _year_draws(
         median_scales=np.exp(np.median(log_scales, axis=0)),
     )
     draws = corrected_draws(
-        statistic, log_scales, (kernel.estimate,), coefficients, rng
+        statistic,
+        log_scales,
+        (kernel.estimate,),
+        rng,
+        stage.correction,
+        stage.coefficients,
     )
     reinforcement = draws["squared_norm"] / (
         draws["trace"] ** 2 * draws["concentration"]
@@ -133,7 +138,7 @@ def estimand_draws(
             zip(stage.years.tolist(), stage.kernels, strict=True)
         )
         for name, value in _year_draws(
-            paths[:, t], kernel, stage.coefficients, identifying, rng
+            paths[:, t], kernel, stage, identifying, rng
         ).items()
     ]
     return pl.concat(frames)
@@ -240,8 +245,9 @@ def group_draws(
             ),
             paths[:, t],
             (kernel.estimate, *group.estimates),
-            stage.coefficients,
             rng,
+            stage.correction,
+            stage.coefficients,
         ).items()
     ]
     return pl.concat(frames)

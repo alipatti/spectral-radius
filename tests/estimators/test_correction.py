@@ -1,7 +1,12 @@
 import numpy as np
 import pytest
 
-from polarization.estimators.correction import Estimate, corrected_draws, variance
+from polarization.estimators.correction import (
+    Correction,
+    Estimate,
+    corrected_draws,
+    variance,
+)
 from polarization.estimators.sampling import KernelFit
 
 RHO = np.array([0.2, 0.3, -0.1])
@@ -25,7 +30,9 @@ def test_bootstrap_removes_variance_from_squares() -> None:
     """Correct Squares by Their Sampling Variance With the Bootstrap's Spread."""
     estimate = Estimate(RHO, FACTORS, np.empty((0, 3)))
     draws = _stack(
-        corrected_draws(_squares, SCALES, (estimate,), None, np.random.default_rng(1))
+        corrected_draws(
+            _squares, SCALES, (estimate,), np.random.default_rng(1), "bootstrap"
+        )
     )
     covariance = FACTORS.T @ FACTORS
     np.testing.assert_allclose(
@@ -43,7 +50,12 @@ def test_jackknife_shifts_by_its_bias() -> None:
     estimate = Estimate(RHO, FACTORS, REPLICATES)
     draws = _stack(
         corrected_draws(
-            _squares, SCALES, (estimate,), COEFFICIENTS, np.random.default_rng(1)
+            _squares,
+            SCALES,
+            (estimate,),
+            np.random.default_rng(1),
+            "jackknife",
+            COEFFICIENTS,
         )
     )
     bias = COEFFICIENTS @ (REPLICATES**2 - RHO**2)
@@ -56,7 +68,12 @@ def test_bias_is_averaged_over_scale_draws() -> None:
     estimate = Estimate(RHO, FACTORS, REPLICATES)
     draws = _stack(
         corrected_draws(
-            _squares, scales, (estimate,), COEFFICIENTS, np.random.default_rng(1)
+            _squares,
+            scales,
+            (estimate,),
+            np.random.default_rng(1),
+            "jackknife",
+            COEFFICIENTS,
         )
     )
     bias = 2 * COEFFICIENTS @ (REPLICATES**2 - RHO**2)
@@ -83,24 +100,99 @@ def test_nan_evaluations_raise() -> None:
     estimate = Estimate(RHO, FACTORS, np.empty((0, 3)))
 
     with pytest.raises(ValueError, match="Evaluations of 'root' Are NaN"):
-        corrected_draws(
-            statistic, SCALES[:10], (estimate,), None, np.random.default_rng(0)
-        )
+        corrected_draws(statistic, SCALES[:10], (estimate,), np.random.default_rng(0))
 
 
 @pytest.mark.parametrize(
-    ("replicates", "coefficients", "bias"),
+    ("correction", "replicates", "coefficients", "bias"),
     [
-        (np.empty((0, 3)), None, variance(FACTORS)),
-        (REPLICATES, COEFFICIENTS, COEFFICIENTS @ (REPLICATES**2 - RHO**2)),
+        ("iterated", np.empty((0, 3)), None, variance(FACTORS)),
+        ("bootstrap", np.empty((0, 3)), None, variance(FACTORS)),
+        ("none", np.empty((0, 3)), None, np.zeros(3)),
+        (
+            "jackknife",
+            REPLICATES,
+            COEFFICIENTS,
+            COEFFICIENTS @ (REPLICATES**2 - RHO**2),
+        ),
     ],
 )
 def test_kernel_correction(
-    replicates: np.ndarray, coefficients: np.ndarray | None, bias: np.ndarray
+    correction: Correction,
+    replicates: np.ndarray,
+    coefficients: np.ndarray | None,
+    bias: np.ndarray,
 ) -> None:
-    """Correct Squared Correlations Off the Unit Diagonal Under Either Correction."""
+    """Correct Squared Correlations Off the Unit Diagonal Under Each Correction."""
     a, b = np.triu_indices(3, 1)
-    corrected = KernelFit(a, b, RHO, FACTORS, 3, replicates, coefficients).corrected
+    kernel = KernelFit(a, b, RHO, FACTORS, 3, replicates, coefficients)
+    corrected = kernel.corrected(correction)
     np.testing.assert_allclose(corrected[a, b], RHO**2 - bias)
     np.testing.assert_array_equal(corrected, corrected.T)
     np.testing.assert_array_equal(corrected.diagonal(), 1)
+
+
+# equally weighted points whose moments match a standard normal's through
+# order five, in each of two independent coordinates
+_POINTS = np.array([np.sqrt(3), -np.sqrt(3), 0, 0, 0, 0])
+GAUSSIAN = np.stack(np.meshgrid(_POINTS, _POINTS), axis=-1).reshape(-1, 2)
+TRUTH = np.array([0.0, 0.4])
+SD = np.array([0.3, 0.2])
+V = SD**2
+
+
+class GaussianMoments(np.random.Generator):
+    """Draw Multipliers as Points That Match the Gaussian's Low Moments Exactly."""
+
+    def standard_normal(self, *args, **kwargs) -> np.ndarray:  # ty: ignore[incompatible-method-override]
+        return GAUSSIAN
+
+
+def _quartics(
+    log_scales: np.ndarray, d: np.ndarray, e: np.ndarray
+) -> dict[str, np.ndarray]:
+    return {"d4": d[..., 0] ** 4, "d2e2": d[..., 0] ** 2 * e[..., 0] ** 2}
+
+
+def _expected_estimate(correction: Correction) -> dict[str, float]:
+    """Average the Corrected Estimate Over Gaussian Estimation Error Exactly."""
+    rng = GaussianMoments(np.random.PCG64(0))
+    totals = {"d4": 0.0, "d2e2": 0.0}
+
+    for error in GAUSSIAN:
+        estimate = TRUTH + SD * error
+        estimates = [
+            Estimate(estimate[k : k + 1], np.diag(SD)[:, k : k + 1], np.empty((0, 1)))
+            for k in range(2)
+        ]
+        draws = corrected_draws(
+            _quartics, np.zeros((len(GAUSSIAN), 1)), estimates, rng, correction
+        )
+
+        for name, value in draws.items():
+            totals[name] += value.mean() / len(GAUSSIAN)
+
+    return totals
+
+
+@pytest.mark.parametrize(
+    ("correction", "bias"),
+    [
+        ("iterated", {"d4": 0.0, "d2e2": 0.0}),
+        ("bootstrap", {"d4": -6 * V[0] ** 2, "d2e2": -2 * V[0] * V[1]}),
+        (
+            "none",
+            {
+                "d4": 6 * TRUTH[0] ** 2 * V[0] + 3 * V[0] ** 2,
+                "d2e2": V[0] * TRUTH[1] ** 2 + V[1] * TRUTH[0] ** 2 + V[0] * V[1],
+            },
+        ),
+    ],
+)
+def test_quartic_bias(correction: Correction, bias: dict[str, float]) -> None:
+    """Remove Quartic Bias Exactly Only With the Iterated Bootstrap."""
+    truth = {"d4": TRUTH[0] ** 4, "d2e2": TRUTH[0] ** 2 * TRUTH[1] ** 2}
+    expected = _expected_estimate(correction)
+
+    for name, value in truth.items():
+        np.testing.assert_allclose(expected[name], value + bias[name], atol=1e-12)
