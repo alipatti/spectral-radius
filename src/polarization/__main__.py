@@ -72,6 +72,11 @@ ELLIPSES: dict[str, tuple[Source, Layout, tuple[Pair, ...]]] = {
             Pair("Aligned", ("helppoor", "helpsick")),
         ),
     ),
+    "gss-endpoint-ellipses": (
+        "gss",
+        covariance_layers,
+        tuple(Pair("", ("helpsick", "helppoor"), index) for index in (0, -1)),
+    ),
 }
 
 app = App(help="Fit the latent covariance model and its robustness checks.")
@@ -143,13 +148,10 @@ def figures() -> None:
 
     for name, (source, layers, pairs) in ELLIPSES.items():
         latent = LatentFit.load(OUTPUT / source)
-        year = latent.years[-1]
-        ap.plot.save_figure(
-            panels(latent, pairs, layers, year), name, OUTPUT / "figures"
-        )
+        ap.plot.save_figure(panels(latent, pairs, layers), name, OUTPUT / "figures")
         # the paper names each figure's years and items from this file
         context = {
-            "year": year,
+            "years": sorted({pair.year(latent) for pair in pairs}),
             "base": latent.years[0],
             "items": latent.labels(items(pairs)),
         }

@@ -142,7 +142,8 @@ def test_unpinned_paths_take_unused_colors() -> None:
 )
 def test_panels_render(latent: LatentFit, layers: Layout, tmp_path: Path) -> None:
     """Render Each Ellipse Figure From the Tables."""
-    pairs = [Pair("First", PAIR), Pair("Second", ("a", "c"))]
+    index = latent.years.index(YEAR)
+    pairs = [Pair("First", PAIR, index), Pair("", ("a", "c"), 0)]
     path = tmp_path / "figure.png"
-    panels(latent, pairs, layers, YEAR).save(path, dpi=30, verbose=False)
+    panels(latent, pairs, layers).save(path, dpi=30, verbose=False)
     assert path.stat().st_size

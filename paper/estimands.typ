@@ -10,10 +10,10 @@
   if entries.len() == 2 { entries.join(" and ") } else { entries.join(", ", last: ", and ") }
 }
 
-// the figure's year in its base year's units
+// the figure's years in its base year's units
 #let years(name) = {
   let data = figure-data(name)
-  [in #data.year, in #data.base units]
+  [in #data.years.map(str).join(" and "), in #data.base units]
 }
 
 = Estimands <sec:estimands>
@@ -57,6 +57,17 @@ It rises when scales become unequal and rises further when the high-variance ite
   },
   caption: [Scale, Concentration, and Reinforcement in Item Pairs],
 ) <fig:factor-ellipses>
+
+#figure(
+  {
+    image("/output/figures/gss-endpoint-ellipses.pdf")
+    ali.figure-notes[
+      One item pair #years("gss-endpoint-ellipses"), as in @fig:factor-ellipses.
+      Items are #items("gss-endpoint-ellipses").
+    ]
+  },
+  caption: [One Item Pair in the First and Last Years],
+) <fig:endpoint-ellipses>
 
 == Between Versus Within Groups
 

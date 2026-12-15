@@ -8,7 +8,7 @@ the circle carries the units in place of axis labels.
 """
 
 from collections.abc import Callable, Iterable, Mapping, Sequence
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from typing import Any
 
 import alipatti as ap
@@ -48,17 +48,24 @@ MARGIN = 1.08
 # height of each label line above the plot area, as a fraction of its half-width
 BAND = 0.18
 LABEL: dict[str, Any] = {"size": 8, "family": ap.plot.FONT, "inherit_aes": False}
-FIGURE_SIZE = (6.5, 2.95)
+# three panels fill the text width
+PANEL_WIDTH = 6.5 / 3
+FIGURE_HEIGHT = 2.95
 # horizontal space between legend entries, in points
 LEGEND_GAP = 14
 
 
 @dataclass(frozen=True)
 class Pair:
-    """Name One Panel and the Items on Its Horizontal and Vertical Axes."""
+    """Name One Panel, the Items on Its Horizontal and Vertical Axes, and Its Year."""
 
     title: str
     items: tuple[str, str]
+    year_index: int = -1
+    """Position in the fit's years: 0 is the base year and -1 the latest."""
+
+    def year(self, fit: LatentFit) -> int:
+        return fit.years[self.year_index]
 
     @property
     def listed(self) -> tuple[str, str]:
@@ -247,7 +254,7 @@ def draw(panels: Sequence[Layers]) -> pn.ggplot:
             axis_line=pn.element_blank(),
             axis_text=pn.element_blank(),
             axis_ticks=pn.element_blank(),
-            figure_size=FIGURE_SIZE,
+            figure_size=(PANEL_WIDTH * len(panels), FIGURE_HEIGHT),
             plot_margin_bottom=0,
             legend_box_spacing=0,
             legend_key_spacing_x=LEGEND_GAP,
@@ -255,14 +262,14 @@ def draw(panels: Sequence[Layers]) -> pn.ggplot:
     )
 
 
-def panels(
-    fit: LatentFit,
-    pairs: Sequence[Pair],
-    layers: Layout,
-    year: int,
-) -> pn.ggplot:
-    """Draw One Panel per Pair in the Given Year."""
-    return draw([layers(fit, year, pair) for pair in pairs])
+def panels(fit: LatentFit, pairs: Sequence[Pair], layers: Layout) -> pn.ggplot:
+    """Draw One Panel per Pair in Its Year, Titled by the Year if Untitled."""
+    return draw(
+        [
+            layers(fit, year, replace(pair, title=pair.title or str(year)))
+            for pair, year in ((pair, pair.year(fit)) for pair in pairs)
+        ]
+    )
 
 
 def items(pairs: Sequence[Pair]) -> list[str]:
