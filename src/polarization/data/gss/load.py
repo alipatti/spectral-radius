@@ -4,8 +4,7 @@ from pathlib import Path
 import polars as pl
 
 from polarization.data.fielding import fielded_items
-from polarization.data.groups import GROUPING
-from polarization.data.survey import Groups, Survey
+from polarization.data.survey import Survey, recode_groups
 
 from .download import cached_columns
 from .items import item_metadata
@@ -22,23 +21,6 @@ CUT_CODES = {
         },
     ),
 }
-
-
-def _groups(raw: pl.DataFrame) -> pl.DataFrame:
-    """Map Raw Cut Variables Onto Shared Group Labels."""
-    frames = [
-        raw.select(
-            pl.col("year").cast(pl.Int64),
-            respondent_id=pl.col("id").cast(pl.Int64),
-            grouping=pl.lit(name, GROUPING),
-            group=pl.col(column).replace_strict(
-                codes, default=None, return_dtype=pl.String
-            ),
-        )
-        for name, (column, codes) in CUT_CODES.items()
-        if column in raw.columns
-    ]
-    return pl.concat(frames) if frames else Groups.create_empty()
 
 
 def recode_gss(raw: pl.DataFrame, metadata: pl.DataFrame) -> Survey:
@@ -90,7 +72,10 @@ def recode_gss(raw: pl.DataFrame, metadata: pl.DataFrame) -> Survey:
         .drop_nulls("response")
         .collect()
     )
-    return Survey(respondents, items, responses, _groups(raw))
+    people = raw.with_columns(
+        pl.col("year").cast(pl.Int64), respondent_id=pl.col("id").cast(pl.Int64)
+    )
+    return Survey(respondents, items, responses, recode_groups(people, CUT_CODES))
 
 
 def _metadata(parquet: Path) -> pl.DataFrame:

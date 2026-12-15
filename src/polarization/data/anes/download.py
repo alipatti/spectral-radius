@@ -13,14 +13,16 @@ from .items import CURATION, DESIGN, HISTORICAL, MODERN
 
 URL = "https://sda.berkeley.edu/sdaweb/analysis/"
 CDF = "anes2024cumulative"
+# raw variables behind the respondent cuts in load.CUT_CODES
+CUT_COLUMNS = ("VCF0301",)
 COLUMNS = {
-    CDF: (*DESIGN, *CURATION),
+    CDF: (*DESIGN, *CURATION, *CUT_COLUMNS),
     **dict(HISTORICAL.values()),
     **dict(MODERN.values()),
 }
 DIGESTS = {
-    f"{CDF}.xml": "9150d22645983b95adedf993d499b216421288c781ec2f019a8190f290720d8c",
-    f"{CDF}.csv": "3c9753ee5dda29eae829d5af9fd4c8864c3d50e90f2082c0584f0b9b02bfabae",
+    f"{CDF}.xml": "a82f2371cb8d6bccbbb28eadd382f007418ffd94b63afa66753ad3ef2b41009e",
+    f"{CDF}.csv": "d6ce7eecf18dfdba67a0f0fbd68f273c63751fda23884e3db3a763cf5819a922",
     "nes1996.csv": "42cdd28df7ff8816eb00823406e1d828fc0a67e482aa57b3976cbeac763d147e",
     "nes2000.csv": "867528ab54268e305402e34f66cb81d66bdbc7ab7402d61aa6f415aa10bf8181",
     "nes2004.csv": "5626fa82aab31c3433b28fe5c4b5d67cbf3b988cc838d5ca263de23a1edb14fa",

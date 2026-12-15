@@ -21,6 +21,7 @@ def raw() -> pl.DataFrame:
             "VCF0009z": [2.0] * 7,
             "VCF0806": [9, 1, 0, -9, 4, 6, 7],
             "VCF0878": [5, 1, 9, 1, 5, 2, 1],
+            "VCF0301": [3, 7, 0, 1, 4, 5, None],
         }
     )
 
@@ -79,6 +80,17 @@ def test_adoption_codes(recoded: Survey) -> None:
     ).rows() == [(1992, 2), (2020, 2), (2024, 2)]
 
 
+def test_party_groups(recoded: Survey) -> None:
+    """Count Leaners as Partisans and Keep Missing Answers as Null Groups."""
+    assert recoded.groupings == ["party"]
+    assert recoded.groups.sort("year", "respondent_id")["group"].to_list() == [
+        "Democrat",
+        None,
+        "Independent",
+        "Republican",
+    ]
+
+
 def test_corrupt_cache(tmp_path: Path) -> None:
     """Reject a Cached Extract From Another Release."""
     (tmp_path / "anes2024full.csv").write_bytes(b"unexpected")
@@ -93,6 +105,7 @@ def test_cached_release(anes_panel: Survey) -> None:
     assert anes_panel.respondents.filter(year=2020).height == 5441
     assert anes_panel.respondents.filter(year=2024).height == 3350
     assert anes_panel.items["item"].n_unique() == 24
+    assert anes_panel.groupings == ["party"]
 
 
 @pytest.mark.slow

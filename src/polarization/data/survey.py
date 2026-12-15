@@ -1,11 +1,13 @@
-from collections.abc import Collection
+from collections.abc import Collection, Mapping
 from dataclasses import dataclass, field
 from typing import Self
 
 import dataframely as dy
 import polars as pl
 
-from polarization.data.groups import CUTS, labels
+from polarization.data.groups import CUTS, GROUPING, labels
+
+type CutCodes = Mapping[str, tuple[str, Mapping[int, str]]]
 
 
 class Respondents(dy.Schema):
@@ -40,6 +42,23 @@ class Groups(dy.Schema):
     respondent_id = dy.Int64(primary_key=True)
     grouping = dy.Enum(list(CUTS), primary_key=True)
     group = dy.String(nullable=True)
+
+
+def recode_groups(raw: pl.DataFrame, cut_codes: CutCodes) -> pl.DataFrame:
+    """Map Each Cut's Raw Codes Onto Shared Group Labels, Null When Unlisted."""
+    frames = [
+        raw.select(
+            "year",
+            "respondent_id",
+            grouping=pl.lit(name, GROUPING),
+            group=pl.col(column).replace_strict(
+                codes, default=None, return_dtype=pl.String
+            ),
+        )
+        for name, (column, codes) in cut_codes.items()
+        if column in raw.columns
+    ]
+    return pl.concat(frames) if frames else Groups.create_empty()
 
 
 @dataclass(frozen=True)

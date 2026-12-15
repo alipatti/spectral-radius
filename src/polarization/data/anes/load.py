@@ -3,10 +3,26 @@ from pathlib import Path
 import polars as pl
 
 from polarization.data.fielding import fielded_items
-from polarization.data.survey import Survey
+from polarization.data.survey import Survey, recode_groups
 
 from .download import CDF, cached_ddi, cached_subset
 from .items import CURATION, FRESH, HISTORICAL, MODERN, item_metadata
+
+# raw codes for each cut. leaners count as partisans, and unlisted codes are missing.
+# the cdf's 7-point party id copies the summary variable of every study, including
+# V201231x in 2020 and V241227x in 2024. its code 0 pools don't know, refusal, and
+# apolitical answers, and non-leaning respondents who first name another party or no
+# preference fall in code 4, so no ANES respondent is in the Other group.
+CUT_CODES = {
+    "party": (
+        "VCF0301",
+        {
+            **dict.fromkeys(range(1, 4), "Democrat"),
+            4: "Independent",
+            **dict.fromkeys(range(5, 8), "Republican"),
+        },
+    ),
+}
 
 
 def _tag(name: str, value: pl.Expr) -> pl.Expr:
@@ -154,7 +170,7 @@ def recode_anes(
         .drop_nulls("response")
         .collect()
     )
-    return Survey(respondents, items, responses)
+    return Survey(respondents, items, responses, recode_groups(sample, CUT_CODES))
 
 
 def load_anes(cache_dir: Path = Path("data/anes")) -> Survey:
