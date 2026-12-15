@@ -7,10 +7,12 @@ from polarization.estimators.first_stage import FirstStage
 from polarization.estimators.two_stage import fit_walk
 from polarization.estimators.walk import HyperparameterPosterior
 from polarization.reporting import (
+    GROUP_TERMS,
     changes,
     decomposition,
     estimand_draws,
     estimand_quantiles,
+    group_decomposition,
     group_statistics,
     growth_summary,
     hyperparameter_summary,
@@ -169,3 +171,22 @@ def test_group_statistics_match_split(moments) -> None:
 
     for name, value in expected.items():
         assert values[name] == pytest.approx(value)
+
+
+def test_group_credits_add_up_to_log_growth() -> None:
+    """Credit the Terms With Log Changes That Sum to the Norm's."""
+    draws = pl.DataFrame(
+        {
+            "year": [2000] * 3 + [2010] * 3,
+            "estimand": list(GROUP_TERMS) * 2,
+            "draw": [0] * 6,
+            "value": [3.0, 0.5, 0.5, 5.0, 1.0, 2.0],
+        }
+    )
+    credits = group_decomposition(draws)
+    later = credits.filter(year=2010)
+    assert later["value"].sum() == pytest.approx(np.log(8 / 4))
+    assert (credits.filter(year=2000)["value"] == 0).all()
+    assert later.filter(estimand="within_term")["value"].item() == pytest.approx(
+        2 / (4 / np.log(2))
+    )

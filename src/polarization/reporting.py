@@ -204,6 +204,9 @@ def group_statistics(
     cross = shared - squared_between
     within = norm - 2 * shared + squared_between
     return {
+        "within_term": within,
+        "between_term": squared_between,
+        "cross_term": 2 * cross,
         "between_share": squared_between / norm,
         "within_share": within / norm,
         "cross_share": 2 * cross / norm,
@@ -359,6 +362,36 @@ def decomposition(draws: pl.DataFrame) -> pl.DataFrame:
     base = value.sort_by("year").first().over(_keys(draws, "year"))
     return draws.filter(pl.col("estimand").is_in(list(DECOMPOSITION))).with_columns(
         value - base
+    )
+
+
+# the squared norm is the sum of these, and the correction keeps that exact,
+# since every term is corrected with the same multipliers
+GROUP_TERMS = ("within_term", "between_term", "cross_term")
+
+
+def _log_mean(a: pl.Expr, b: pl.Expr) -> pl.Expr:
+    return pl.when(a != b).then((a - b) / (a.log() - b.log())).otherwise(a)
+
+
+def group_decomposition(draws: pl.DataFrame) -> pl.DataFrame:
+    """Credit Each Draw's Log Growth in the Squared Norm to Its Additive Terms.
+
+    A term's credit is its change since the base year over the logarithmic mean
+    of the base and current norms, the log-mean Divisia index, so the credits
+    add up to the norm's log change and stay finite when it barely moves.
+    """
+    estimand, value, year = pl.col("estimand"), pl.col("value"), pl.col("year")
+    terms = draws.filter(estimand.is_in(GROUP_TERMS))
+    by_draw = _keys(terms, "estimand", "year")
+    first = year == year.min()
+    norm = pl.col("norm")
+    base_norm = norm.filter(first).first().over(by_draw)
+    base = value.filter(first).first().over(*by_draw, "estimand")
+    return (
+        terms.with_columns(norm=value.sum().over(*by_draw, "year"))
+        .with_columns((value - base) / _log_mean(norm, base_norm))
+        .drop("norm")
     )
 
 

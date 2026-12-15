@@ -19,7 +19,10 @@
   {
     image("/output/figures/gss-decomposition.pdf")
     ali.figure-notes[
-      Change since 1988 in each factor of the squared norm in @fig:total, on the same logarithmic axis, so the three changes add up to the total's.
+      The log change since 1988 in the squared norm in @fig:total, split two ways on one logarithmic axis.
+      The top row is the change in each factor.
+      The bottom row credits each term of $norm(Sigma_t)^2 = norm(W_t)^2 + norm(B_t)^2 + 2 inner(W_t, B_t)$ with its change over the logarithmic mean of the 1988 and current squared norms.
+      Each row adds up to the total's change.
       Lines are posterior medians and bands are 90% intervals.
     ]
   },

@@ -35,6 +35,7 @@ from polarization.reporting import (
     changes,
     estimand_draws,
     estimand_quantiles,
+    group_decomposition,
     group_draws,
     growth_summary,
     growth_table,
@@ -84,6 +85,9 @@ ELLIPSES: dict[str, tuple[Source, Layout, tuple[Pair, ...]]] = {
         tuple(Pair("", ("helpsick", "helppoor"), index) for index in (0, -1)),
     ),
 }
+
+# the second row of the decomposition splits growth by this cut
+DECOMPOSITION_GROUPING = "party"
 
 app = App(help="Fit the latent covariance model and its robustness checks.")
 
@@ -137,21 +141,27 @@ def figures() -> None:
     """Draw Figures and Tables From Every Saved Fit and Robustness Check."""
     numbers = {}
 
-    for path in sorted(OUTPUT.glob("*/draws.parquet")):
-        summary = yearly_summary(decompose(pl.read_parquet(path)))
+    for directory in sorted(path.parent for path in OUTPUT.glob("*/draws.parquet")):
+        source = directory.name
+        summary = yearly_summary(
+            decompose(pl.read_parquet(directory / "draws.parquet"))
+        )
+        groups = pl.read_parquet(directory / "groups.parquet")
+        terms = groups.filter(grouping=DECOMPOSITION_GROUPING)
+        figures = {
+            "total": total(summary),
+            "decomposition": decomposition(
+                summary, yearly_summary(group_decomposition(terms))
+            ),
+        } | {
+            grouping: between_within(yearly_summary(subset))
+            for (grouping,), subset in groups.partition_by(
+                "grouping", as_dict=True
+            ).items()
+        }
 
-        for name, figure in {"total": total, "decomposition": decomposition}.items():
-            ap.plot.save_figure(
-                figure(summary), f"{path.parent.name}-{name}", OUTPUT / "figures"
-            )
-
-    for path in sorted(OUTPUT.glob("*/groups.parquet")):
-        draws = pl.read_parquet(path)
-
-        for (grouping,), subset in draws.partition_by("grouping", as_dict=True).items():
-            figure = between_within(yearly_summary(subset))
-            name = f"{path.parent.name}-{grouping}"
-            ap.plot.save_figure(figure, name, OUTPUT / "figures")
+        for name, figure in figures.items():
+            ap.plot.save_figure(figure, f"{source}-{name}", OUTPUT / "figures")
 
     for name, (source, layers, pairs) in ELLIPSES.items():
         latent = LatentFit.load(OUTPUT / source)

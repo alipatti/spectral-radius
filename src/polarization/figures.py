@@ -95,6 +95,7 @@ FACTORS = {
     "concentration": "Concentration",
     "reinforcement": "Reinforcement",
 }
+TERMS = {"within_term": "Within", "between_term": "Between", "cross_term": "Cross"}
 SHARES = {"within_share": "Within", "between_share": "Between", "cross_share": "Cross"}
 
 # log changes are plotted as is and labeled by the percent change they imply
@@ -132,6 +133,7 @@ def _small_multiples(
     labels: dict[str, str],
     scale: pn.scale_y_continuous,
     scales: Literal["fixed", "free_y"] = "fixed",
+    nrow: int = 1,
 ) -> pn.ggplot:
     """Give Each Estimand Its Own Panel, on a Shared Axis Unless `scales` Frees It."""
     names = pl.Enum(labels.values())
@@ -141,15 +143,20 @@ def _small_multiples(
     )
     return (
         _bands(data)
-        + pn.facet_wrap("estimand", nrow=1, scales=scales)
+        + pn.facet_wrap("estimand", nrow=nrow, scales=scales)
         + scale
-        + pn.theme(figure_size=(6.5, DECOMPOSITION_HEIGHT))
+        + pn.theme(figure_size=(6.5, nrow * DECOMPOSITION_HEIGHT))
     )
 
 
-def decomposition(summary: pl.DataFrame) -> pn.ggplot:
-    """Plot Log Growth in Each Factor of the Squared Norm."""
-    return _small_multiples(summary, FACTORS, LOG_PERCENT)
+def decomposition(factors: pl.DataFrame, terms: pl.DataFrame) -> pn.ggplot:
+    """Plot Log Growth in the Squared Norm Split Into Factors, Then Into Terms."""
+    return _small_multiples(
+        pl.concat((factors, terms), how="diagonal_relaxed"),
+        FACTORS | TERMS,
+        LOG_PERCENT,
+        nrow=2,
+    )
 
 
 def between_within(summary: pl.DataFrame) -> pn.ggplot:
