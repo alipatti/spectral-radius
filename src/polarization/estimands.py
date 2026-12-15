@@ -28,24 +28,44 @@ def estimands(log_scales: np.ndarray, kernel: np.ndarray) -> Estimands:
     return Estimands(norm, trace, concentration, reinforcement)
 
 
+def group_covariance(weights: np.ndarray, means: np.ndarray) -> np.ndarray:
+    """Covariance sum_g w_g m_g m_g' of Group Means Along the Final Two Axes."""
+    return np.einsum("...g,...gj,...gk->...jk", weights, means, means)
+
+
 @dataclass(frozen=True)
 class Split:
     between_share: np.ndarray
+    within_share: np.ndarray
+    cross_share: np.ndarray
+    trace_share: np.ndarray
     alignment: np.ndarray
+    """NaN where the within or between covariance vanishes."""
 
 
 def split(covariance: np.ndarray, between: np.ndarray) -> Split:
-    """Split a Covariance Into Between and Within Parts Along the Final Two Axes.
+    """Split the Squared Norm Into Within, Between, and Cross Shares.
 
-    These are plug-in values. The reported draws also remove the sampling noise
-    that squaring noisy estimates adds.
+    With W = Sigma - B, the squared norm is ||W||^2 + ||B||^2 + 2 tr(WB). The
+    reported draws evaluate the same split from noisy estimates and correct it
+    for bias.
     """
     within = covariance - between
-    norms = np.linalg.norm(within, axis=(-2, -1)) * np.linalg.norm(
-        between, axis=(-2, -1)
+    total, squared_between, squared_within = (
+        np.einsum("...jk,...jk->...", m, m) for m in (covariance, between, within)
     )
+    cross = np.einsum("...jk,...jk->...", within, between)
+    product = squared_within * squared_between
     return Split(
-        np.linalg.norm(between, axis=(-2, -1)) ** 2
-        / np.linalg.norm(covariance, axis=(-2, -1)) ** 2,
-        np.einsum("...jk,...jk->...", within, between) / norms,
+        squared_between / total,
+        squared_within / total,
+        2 * cross / total,
+        np.trace(between, axis1=-2, axis2=-1)
+        / np.trace(covariance, axis1=-2, axis2=-1),
+        np.divide(
+            cross,
+            np.sqrt(product),
+            out=np.full_like(cross, np.nan),
+            where=product > 0,
+        ),
     )

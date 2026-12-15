@@ -30,6 +30,7 @@ from scipy.optimize import minimize
 from polarization.data.design import SurveyYear, prepare_years
 from polarization.data.groups import CUTS
 from polarization.data.survey import Survey
+from polarization.estimands import group_covariance
 from polarization.estimators.correction import Estimate
 from polarization.estimators.first_stage import FirstStage
 from polarization.estimators.sampling import CutProjection
@@ -84,8 +85,11 @@ class GroupFit:
 
         Groups left out of the between covariance get zero weight.
         """
-        weights = np.where(self.included, shares, 0)
-        return np.einsum("...g,...gj,...gk->...jk", weights, means, means)
+        return group_covariance(np.where(self.included, shares, 0), means)
+
+
+# each cut's fits, one per year
+type GroupFits = dict[str, tuple[GroupFit, ...]]
 
 
 def _basis(shares: Array | np.ndarray, reference: Array | int) -> Array:

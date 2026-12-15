@@ -15,15 +15,22 @@ import numpy as np
 from loguru import logger
 
 from polarization.data.survey import Survey
-from polarization.estimators.groups import GroupFit, fit_groups
+from polarization.estimators.groups import GroupFits, fit_groups
 from polarization.estimators.two_stage import TwoStageFit
 from polarization.specification import Spec, fit, prepare
 
 CACHE = Path("cache/fits")
 PACKAGE = Path(__file__).parent
-OUTPUT_ONLY = frozenset({"__main__.py", "cache.py", "figures.py", "reporting.py"})
-
-type Groups = dict[str, tuple[GroupFit, ...]]
+OUTPUT_ONLY = frozenset(
+    {
+        "__main__.py",
+        "cache.py",
+        "ellipses.py",
+        "figures.py",
+        "latent.py",
+        "reporting.py",
+    }
+)
 
 
 def _frame_bytes(survey: Survey) -> bytes:
@@ -54,7 +61,7 @@ def cached_fit(
     spec: Spec,
     rng: np.random.Generator,
     cache: Path = CACHE,
-) -> tuple[TwoStageFit, Groups]:
+) -> tuple[TwoStageFit, GroupFits]:
     """Fit Both Stages and Every Grouping's Means, or Load Them From the Cache.
 
     The generator's state after the fit is stored too, so draws that follow

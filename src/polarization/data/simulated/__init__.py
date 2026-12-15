@@ -27,7 +27,7 @@ from scipy.stats import norm
 
 from polarization.data.groups import GROUPING
 from polarization.data.survey import Survey
-from polarization.estimands import estimands
+from polarization.estimands import estimands, group_covariance, split
 from polarization.estimators.groups import fit_item_means
 
 type FloatArray = NDArray[np.float64]
@@ -242,7 +242,7 @@ class Truth:
                     for j, item in enumerate(self.items)
                 ]
             )
-            standardized = np.einsum("g,gj,gk->jk", shares[groups], means, means)
+            standardized = group_covariance(shares[groups], means)
             result[t] = standardized * np.outer(sd[t], sd[t])
 
         return result
@@ -251,29 +251,6 @@ class Truth:
     def within(self) -> FloatArray:
         """Mean Covariance Within Groups."""
         return self.sigma - self.between
-
-    def _group_estimands(self, between: FloatArray) -> dict[str, FloatArray]:
-        """Split the Squared Norm Into Shares Given a Between Covariance."""
-        sigma = self.sigma
-        within = sigma - between
-        total, squared_between, squared_within = (
-            (m**2).sum(axis=(1, 2)) for m in (sigma, between, within)
-        )
-        cross = np.einsum("tjk,tjk->t", within, between)
-        product = squared_within * squared_between
-        return {
-            "between_share": squared_between / total,
-            "within_share": squared_within / total,
-            "cross_share": 2 * cross / total,
-            "trace_share": np.trace(between, axis1=1, axis2=2)
-            / np.trace(sigma, axis1=1, axis2=2),
-            "alignment": np.divide(
-                cross,
-                np.sqrt(product),
-                out=np.full_like(cross, np.nan),
-                where=product > 0,
-            ),
-        }
 
     def estimands(self, *, pseudo: bool = True) -> pl.DataFrame:
         """List Every Reported Estimand's Target Value by Year in Long Form.
@@ -285,10 +262,12 @@ class Truth:
         targets = {
             "truth": {
                 **vars(estimands(self.s, self.R**2)),
-                **self._group_estimands(self.between),
+                **vars(split(self.sigma, self.between)),
             },
             **(
-                {"pseudo": self._group_estimands(self.pseudo_between)} if pseudo else {}
+                {"pseudo": vars(split(self.sigma, self.pseudo_between))}
+                if pseudo
+                else {}
             ),
         }
         return pl.concat(

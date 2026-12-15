@@ -82,7 +82,7 @@ def evaluate(
     """Evaluate a Plug-In Statistic at Each Scale Draw With Its Bias.
 
     `statistic` maps `(log_scales, *values)` to named arrays and broadcasts
-    over leading axes. The jackknife's `coefficients` give each draw the
+    over leading axes. Its values may have trailing axes, such as a matrix. The jackknife's `coefficients` give each draw the
     jackknife bias at its scales. A bootstrap bias at a draw is built from its
     multiplier noise, which only its mean over draws estimates. The iterated
     correction's second-level draw reuses the first level's multipliers scaled
@@ -111,7 +111,7 @@ def evaluate(
             )
 
         for name, value in point.items():
-            value = np.broadcast_to(value, len(chunk))
+            value = np.broadcast_to(value, noisy[name].shape)
             noise = noisy[name] - value
 
             match correction:
@@ -123,7 +123,7 @@ def evaluate(
                     assert coefficients is not None
                     bias = jackknife_bias(
                         np.broadcast_to(
-                            replicated[name], (len(coefficients), len(chunk))
+                            replicated[name], (len(coefficients), *value.shape)
                         ),
                         value,
                         coefficients,
@@ -146,6 +146,26 @@ def evaluate(
     return results
 
 
+def corrected(
+    statistic: Statistic,
+    estimates: Sequence[Estimate],
+    rng: np.random.Generator,
+    correction: Correction = "iterated",
+    coefficients: np.ndarray | None = None,
+    size: int = 4000,
+) -> dict[str, np.ndarray]:
+    """Correct a Plug-In Statistic That Does Not Depend on the Scales for Bias."""
+    evaluations = evaluate(
+        lambda _, *values: statistic(*values),
+        np.zeros((size, 0)),
+        estimates,
+        rng,
+        correction,
+        coefficients,
+    )
+    return {name: e.value[0] - e.bias.mean(axis=0) for name, e in evaluations.items()}
+
+
 def corrected_draws(
     statistic: Statistic,
     log_scales: np.ndarray,
@@ -159,6 +179,6 @@ def corrected_draws(
         statistic, log_scales, estimates, rng, correction, coefficients
     )
     return {
-        name: e.value + e.noise - e.noise.mean() - e.bias.mean()
+        name: e.value + e.noise - e.noise.mean(axis=0) - e.bias.mean(axis=0)
         for name, e in evaluations.items()
     }

@@ -2,6 +2,7 @@ import numpy as np
 import polars as pl
 import pytest
 
+from polarization.estimands import estimands, group_covariance, split
 from polarization.estimators.first_stage import FirstStage
 from polarization.estimators.two_stage import fit_walk
 from polarization.estimators.walk import HyperparameterPosterior
@@ -10,8 +11,10 @@ from polarization.reporting import (
     decomposition,
     estimand_draws,
     estimand_quantiles,
+    group_statistics,
     growth_summary,
     hyperparameter_summary,
+    kernel_statistics,
     yearly_summary,
 )
 
@@ -111,3 +114,59 @@ def test_decomposition_factors_add_up(first_stage: FirstStage) -> None:
     np.testing.assert_allclose(total, wide["squared_norm"], atol=1e-10)
     first = wide.filter(year=wide["year"].min()).drop("year", "draw")
     np.testing.assert_allclose(first.to_numpy(), 0)
+
+
+@pytest.fixture
+def moments() -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
+    """Draw Log Variances, a Correlation Matrix, Group Shares, and Group Means."""
+    rng = np.random.default_rng(0)
+    factors = rng.standard_normal((4, 6))
+    covariance = factors @ factors.T
+    sd = np.sqrt(np.diag(covariance))
+    shares = np.array([0.5, 0.3, 0.2])
+    return (
+        rng.normal(size=4),
+        covariance / np.outer(sd, sd),
+        shares,
+        rng.normal(scale=0.3, size=(3, 4)),
+    )
+
+
+def test_kernel_statistics_match_estimands(moments) -> None:
+    """Evaluate the Headline Functionals as `estimands` Does From the Matrix."""
+    log_variances, correlation, _, _ = moments
+    upper = np.triu_indices(4, 1)
+    values = kernel_statistics(
+        log_variances,
+        correlation[upper],
+        upper=upper,
+        identifying=np.ones(4, dtype=bool),
+        median_scales=np.ones(4),
+    )
+    expected = estimands(log_variances, correlation**2)
+
+    for name in ("squared_norm", "trace", "concentration"):
+        assert values[name] == pytest.approx(getattr(expected, name))
+
+
+def test_group_statistics_match_split(moments) -> None:
+    """Split the Norm From Pair Entries as `split` Does From the Matrices."""
+    log_variances, correlation, shares, means = moments
+    upper = np.triu_indices(4, 1)
+    included = np.array([True, True, False])
+    values = group_statistics(
+        log_variances,
+        correlation[upper],
+        shares,
+        means,
+        upper=upper,
+        included=included,
+    )
+    scales = np.exp(log_variances / 2)
+    scaling = np.outer(scales, scales)
+    between = group_covariance(np.where(included, shares, 0), means)
+    expected = vars(split(correlation * scaling, between * scaling))
+    assert values.keys() == expected.keys()
+
+    for name, value in values.items():
+        assert value == pytest.approx(expected[name])

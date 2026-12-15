@@ -5,9 +5,9 @@ import numpy as np
 import polars as pl
 
 from polarization.estimands import Estimands
-from polarization.estimators.correction import corrected_draws
+from polarization.estimators.correction import corrected, corrected_draws
 from polarization.estimators.first_stage import FirstStage
-from polarization.estimators.groups import GroupFit
+from polarization.estimators.groups import GroupFit, GroupFits
 from polarization.estimators.sampling import KernelFit
 from polarization.estimators.thresholds import ItemFit
 from polarization.estimators.two_stage import TwoStageFit
@@ -51,7 +51,7 @@ def _quadratic(
     return _contract(variances**2, diagonal) + 2 * _contract(products, pairs)
 
 
-def _kernel_statistics(
+def kernel_statistics(
     log_scales: np.ndarray,
     pairs: np.ndarray,
     *,
@@ -90,7 +90,7 @@ def _year_draws(
     concentration, so the decomposition of the norm stays exact.
     """
     statistic = partial(
-        _kernel_statistics,
+        kernel_statistics,
         upper=(kernel.left, kernel.right),
         identifying=identifying,
         median_scales=np.exp(np.median(log_scales, axis=0)),
@@ -181,7 +181,7 @@ def correlation_table(stage: FirstStage) -> pl.DataFrame:
     )
 
 
-def _group_statistics(
+def group_statistics(
     log_scales: np.ndarray,
     pairs: np.ndarray,
     shares: np.ndarray,
@@ -214,7 +214,7 @@ def _group_statistics(
 
 def group_draws(
     fit: TwoStageFit,
-    groups: dict[str, tuple[GroupFit, ...]],
+    groups: GroupFits,
     rng: np.random.Generator,
     size: int = 4000,
 ) -> pl.DataFrame:
@@ -239,7 +239,7 @@ def group_draws(
         for t, (kernel, group) in enumerate(zip(stage.kernels, fits, strict=True))
         for name, value in corrected_draws(
             partial(
-                _group_statistics,
+                group_statistics,
                 upper=(kernel.left, kernel.right),
                 included=group.included,
             ),
@@ -253,8 +253,46 @@ def group_draws(
     return pl.concat(frames)
 
 
+def between_table(
+    stage: FirstStage,
+    groups: GroupFits,
+    rng: np.random.Generator,
+) -> pl.DataFrame:
+    """List Each Year's Bias-Corrected Between Covariance in Standardized Units.
+
+    Every entry is quadratic in the means, so noise in the means inflates the
+    plug-in as it does a squared correlation, and the stage's correction
+    removes it. Each pair appears once, with its items in the stage's order.
+    """
+    items = np.array(stage.items)
+    upper = np.triu_indices(len(items))
+
+    def table(grouping: str, fit: GroupFit) -> pl.DataFrame:
+        between = corrected(
+            lambda shares, means: {"between": fit.between(shares, means)},
+            fit.estimates,
+            rng,
+            stage.correction,
+            stage.coefficients,
+        )["between"]
+        return pl.DataFrame(
+            {
+                "grouping": grouping,
+                "year": fit.year,
+                "item_a": items[upper[0]],
+                "item_b": items[upper[1]],
+                "between": between[upper],
+            },
+            schema_overrides={"year": pl.Int64},
+        )
+
+    return pl.concat(
+        table(grouping, fit) for grouping, fits in groups.items() for fit in fits
+    )
+
+
 def group_means_table(
-    groups: dict[str, tuple[GroupFit, ...]],
+    groups: GroupFits,
     items: tuple[str, ...],
 ) -> pl.DataFrame:
     """List Every Group's Standardized Mean by Item, Small Groups Included."""
