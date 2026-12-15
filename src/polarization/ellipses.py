@@ -123,20 +123,20 @@ BASE = contour(np.eye(2), path=BASE_YEAR)
 # the factor values, then the shares of the squared norm, named as in the legends
 # of the figures over time
 FACTOR_NOTE = {
-    name: f"${SYMBOLS[name]} = {{}}$"
+    name: f"${SYMBOLS[name]} = %s$"
     for name in ("trace", "concentration", "reinforcement")
 }
 SHARE_NOTE = {
-    "within_share": "Within {}",
-    "between_share": "Between {}",
-    "cross_share": "Cross {}",
+    "within_share": "Within %s",
+    "between_share": "Between %s",
+    "cross_share": "Cross %s",
 }
 
 
 def note(values: Mapping[str, Any], templates: Mapping[str, str]) -> str:
     """Fill Each Template With Its Value on One Line, With No Negative Zeros."""
     return ",  ".join(
-        template.format(f"{round(float(values[name]), 2) + 0.0:.2f}")
+        template % f"{round(float(values[name]), 2) + 0.0:.2f}"
         for name, template in templates.items()
     )
 
