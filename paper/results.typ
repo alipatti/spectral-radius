@@ -30,8 +30,8 @@
   {
     image("/output/figures/gss-party.pdf")
     ali.figure-notes[
-      Shares of the squared norm in @fig:total from the between-party term $norm(B_t)^2$ and the cross term $2 inner(W_t, B_t)$.
-      The within-party term $norm(W_t)^2$ is the rest.
+      Shares of the squared norm in @fig:total from the within-party term $norm(W_t)^2$, the between-party term $norm(B_t)^2$, and their cross term $2 inner(W_t, B_t)$, which add up to one.
+      Each panel has its own vertical axis.
       Lines are posterior medians and bands are 90% intervals.
     ]
   },

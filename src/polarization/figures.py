@@ -7,7 +7,7 @@ baseline, so "the headline with X changed" is a filter on the specs.
 
 import math
 from collections.abc import Sequence
-from typing import Any
+from typing import Any, Literal
 
 import alipatti as ap
 import plotnine as pn
@@ -95,7 +95,7 @@ FACTORS = {
     "concentration": "Concentration",
     "reinforcement": "Reinforcement",
 }
-SHARES = {"between_share": "Between", "cross_share": "Cross"}
+SHARES = {"within_share": "Within", "between_share": "Between", "cross_share": "Cross"}
 
 # log changes are plotted as is and labeled by the percent change they imply
 PERCENTS = (-0.25, 0.0, 0.5, 1.0, 2.0, 3.0)
@@ -131,8 +131,9 @@ def _small_multiples(
     summary: pl.DataFrame,
     labels: dict[str, str],
     scale: pn.scale_y_continuous,
+    scales: Literal["fixed", "free_y"] = "fixed",
 ) -> pn.ggplot:
-    """Give Each Estimand Its Own Panel on a Shared Axis."""
+    """Give Each Estimand Its Own Panel, on a Shared Axis Unless `scales` Frees It."""
     names = pl.Enum(labels.values())
     estimand = pl.col("estimand")
     data = summary.filter(estimand.is_in(list(labels))).with_columns(
@@ -140,7 +141,7 @@ def _small_multiples(
     )
     return (
         _bands(data)
-        + pn.facet_wrap("estimand", nrow=1)
+        + pn.facet_wrap("estimand", nrow=1, scales=scales)
         + scale
         + pn.theme(figure_size=(6.5, DECOMPOSITION_HEIGHT))
     )
@@ -152,11 +153,13 @@ def decomposition(summary: pl.DataFrame) -> pn.ggplot:
 
 
 def between_within(summary: pl.DataFrame) -> pn.ggplot:
-    """Plot the Between and Cross Shares of the Squared Norm."""
+    """Plot the Within, Between, and Cross Shares of the Squared Norm."""
     return _small_multiples(
         summary,
         SHARES,
         pn.scale_y_continuous(labels=lambda values: [f"{v:.0%}" for v in values]),
+        # within is most of the norm, so a shared axis would flatten the others
+        scales="free_y",
     )
 
 
