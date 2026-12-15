@@ -23,13 +23,18 @@ from polarization.ellipses import (
     panels,
 )
 from polarization.estimators.correction import Correction
-from polarization.figures import between_within, decomposition, growth_intervals, paths
+from polarization.figures import (
+    between_within,
+    decomposition,
+    growth_intervals,
+    paths,
+    total,
+)
 from polarization.latent import LatentFit
 from polarization.reporting import (
     changes,
     estimand_draws,
     estimand_quantiles,
-    group_decomposition,
     group_draws,
     growth_summary,
     growth_table,
@@ -134,16 +139,17 @@ def figures() -> None:
 
     for path in sorted(OUTPUT.glob("*/draws.parquet")):
         summary = yearly_summary(decompose(pl.read_parquet(path)))
-        figure = decomposition(summary)
-        ap.plot.save_figure(
-            figure, f"{path.parent.name}-decomposition", OUTPUT / "figures"
-        )
+
+        for name, figure in {"total": total, "decomposition": decomposition}.items():
+            ap.plot.save_figure(
+                figure(summary), f"{path.parent.name}-{name}", OUTPUT / "figures"
+            )
 
     for path in sorted(OUTPUT.glob("*/groups.parquet")):
         draws = pl.read_parquet(path)
 
         for (grouping,), subset in draws.partition_by("grouping", as_dict=True).items():
-            figure = between_within(yearly_summary(group_decomposition(subset)))
+            figure = between_within(yearly_summary(subset))
             name = f"{path.parent.name}-{grouping}"
             ap.plot.save_figure(figure, name, OUTPUT / "figures")
 

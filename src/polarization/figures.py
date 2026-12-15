@@ -91,77 +91,72 @@ def paths(
 
 # words only: the estimands section ties each to its formula
 FACTORS = {
-    "squared_norm": "Total",
     "trace": "Scale",
     "concentration": "Concentration",
     "reinforcement": "Reinforcement",
 }
+SHARES = {"between_share": "Between", "cross_share": "Cross"}
 
 # log changes are plotted as is and labeled by the percent change they imply
 PERCENTS = (-0.25, 0.0, 0.5, 1.0, 2.0, 3.0)
-
-TERMS = {
-    "squared_norm": "Total",
-    "within_term": "Within",
-    "between_term": "Between",
-    "cross_term": "Cross",
-}
+LOG_PERCENT = pn.scale_y_continuous(
+    breaks=[math.log1p(p) for p in PERCENTS],
+    labels=[f"{p:+.0%}".replace("+0%", "0%") for p in PERCENTS],
+)
+DECOMPOSITION_HEIGHT = 2.4
 
 
-def _signed_percent(values: Sequence[float] | Sequence[str]) -> list[str]:
-    return [f"{float(value):+.0%}".replace("+0%", "0%") for value in values]
-
-
-def _total_and_parts(
-    summary: pl.DataFrame,
-    labels: dict[str, str],
-    parts: str,
-    scale: pn.scale_y_continuous,
-) -> pn.ggplot:
-    """Plot the Change in the Squared Norm Above the Parts That Add Up to It."""
-    names = pl.Enum(labels.values())
-    panels = pl.Enum(["Total", parts])
-    estimand = pl.col("estimand")
-    data = summary.filter(estimand.is_in(list(labels))).with_columns(
-        estimand.replace_strict(labels).cast(names),
-        panel=pl.when(estimand == "squared_norm")
-        .then(pl.lit("Total"))
-        .otherwise(pl.lit(parts))
-        .cast(panels),
-    )
+def _bands(data: pl.DataFrame) -> pn.ggplot:
+    """Draw Each Year's Median and 90% Band in One Color."""
+    color = ap.plot.palette()[0]
     return (
-        pn.ggplot(data, pn.aes("year", "p50", color="estimand", fill="estimand"))
+        pn.ggplot(data, pn.aes("year", "p50"))
         + pn.geom_hline(yintercept=0, **REFERENCE)
-        + pn.geom_ribbon(pn.aes(ymin="p05", ymax="p95"), alpha=0.3, color="none")
-        + pn.geom_line()
-        + pn.facet_wrap("panel", ncol=1, scales="free_y")
-        + scale
-        + pn.scale_color_manual(ap.plot.palette())
-        + pn.scale_fill_manual(ap.plot.palette())
+        + pn.geom_ribbon(pn.aes(ymin="p05", ymax="p95"), fill=color, alpha=0.3)
+        + pn.geom_line(color=color)
         + THEME
     )
 
 
-def decomposition(summary: pl.DataFrame) -> pn.ggplot:
-    """Plot Log Growth in the Squared Norm Above Its Three Factors."""
-    return _total_and_parts(
-        summary,
-        FACTORS,
-        "Factors",
-        pn.scale_y_continuous(
-            breaks=[math.log1p(p) for p in PERCENTS],
-            labels=_signed_percent(PERCENTS),
-        ),
+def total(summary: pl.DataFrame) -> pn.ggplot:
+    """Plot Log Growth in the Squared Norm."""
+    return (
+        _bands(summary.filter(estimand="squared_norm"))
+        + LOG_PERCENT
+        + pn.theme(figure_size=(6.5, DECOMPOSITION_HEIGHT))
     )
 
 
+def _small_multiples(
+    summary: pl.DataFrame,
+    labels: dict[str, str],
+    scale: pn.scale_y_continuous,
+) -> pn.ggplot:
+    """Give Each Estimand Its Own Panel on a Shared Axis."""
+    names = pl.Enum(labels.values())
+    estimand = pl.col("estimand")
+    data = summary.filter(estimand.is_in(list(labels))).with_columns(
+        estimand.replace_strict(labels).cast(names)
+    )
+    return (
+        _bands(data)
+        + pn.facet_wrap("estimand", nrow=1)
+        + scale
+        + pn.theme(figure_size=(6.5, DECOMPOSITION_HEIGHT))
+    )
+
+
+def decomposition(summary: pl.DataFrame) -> pn.ggplot:
+    """Plot Log Growth in Each Factor of the Squared Norm."""
+    return _small_multiples(summary, FACTORS, LOG_PERCENT)
+
+
 def between_within(summary: pl.DataFrame) -> pn.ggplot:
-    """Plot Growth in the Squared Norm Above Its Within, Between, and Cross Terms."""
-    return _total_and_parts(
+    """Plot the Between and Cross Shares of the Squared Norm."""
+    return _small_multiples(
         summary,
-        TERMS,
-        "Terms",
-        pn.scale_y_continuous(labels=_signed_percent),
+        SHARES,
+        pn.scale_y_continuous(labels=lambda values: [f"{v:.0%}" for v in values]),
     )
 
 

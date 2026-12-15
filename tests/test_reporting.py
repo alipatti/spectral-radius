@@ -7,12 +7,10 @@ from polarization.estimators.first_stage import FirstStage
 from polarization.estimators.two_stage import fit_walk
 from polarization.estimators.walk import HyperparameterPosterior
 from polarization.reporting import (
-    GROUP_TERMS,
     changes,
     decomposition,
     estimand_draws,
     estimand_quantiles,
-    group_decomposition,
     group_statistics,
     growth_summary,
     hyperparameter_summary,
@@ -171,34 +169,3 @@ def test_group_statistics_match_split(moments) -> None:
 
     for name, value in expected.items():
         assert values[name] == pytest.approx(value)
-
-    terms = sum(values[name] for name in GROUP_TERMS)
-    norm = estimands(log_variances, correlation**2).squared_norm
-    assert terms == pytest.approx(norm)
-    assert values["within_term"] == pytest.approx(expected["within_share"] * norm)
-
-
-def test_group_terms_add_up_to_growth() -> None:
-    """Express Each Term's Change as a Share of the Base Year's Squared Norm."""
-    draws = pl.DataFrame(
-        {
-            "year": [2000] * 3 + [2010] * 3,
-            "estimand": list(GROUP_TERMS) * 2,
-            "draw": [0] * 6,
-            "value": [3.0, 0.5, 0.5, 5.0, 1.0, 2.0],
-        }
-    )
-    wide = (
-        group_decomposition(draws)
-        .filter(year=2010)
-        .pivot("estimand", index="draw", values="value")
-    )
-    assert wide.row(0, named=True) == pytest.approx(
-        {
-            "draw": 0,
-            "within_term": 0.5,
-            "between_term": 0.125,
-            "cross_term": 0.375,
-            "squared_norm": 1.0,
-        }
-    )
