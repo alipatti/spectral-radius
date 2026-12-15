@@ -242,6 +242,10 @@ def recovery(
     )
 
 
+# score the posterior median, which the paper reports. scoring the draw mean
+# instead moves the base pool's between share from -0.26 to -0.19 and its
+# trace share from -0.16 to -0.12 against the pseudo-truth (se 0.04), so the
+# choice of statistic does not explain those residuals
 MEDIAN, TARGET = pl.col("p50"), pl.col("value")
 STATISTICS = {
     "standardized_bias": (MEDIAN - TARGET) / pl.col("sd"),
