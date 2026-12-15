@@ -1,7 +1,7 @@
 import numpy as np
 import pytest
 from scipy.integrate import quad
-from scipy.optimize import brentq
+from scipy.optimize import brentq, minimize_scalar
 from scipy.special import ndtr
 from scipy.stats import multivariate_normal
 
@@ -66,20 +66,20 @@ def test_discordant_tail_mass(rho: float, expected: float) -> None:
             [-1.23220771, 0.19778079],
             [0.64091045, 1.03685742],
             [[0, 0, 1], [0, 0, 0], [0, 50, 39]],
-            0.8653932939,
+            0.8714441258,
         ),
+        # both tables have peaks near -0.91 and 0.92, and the upper one wins
         (
             [-0.05995355, 0.08763860],
             [0.25110141, 1.21270059],
             [[0, 0, 0], [45, 17, 0], [0, 0, 0]],
-            -0.8915167413,
+            0.9249876882,
         ),
-        # tripling the weights makes the lower grid peak win after refinement
         (
             [-0.05995355, 0.08763860],
             [0.25110141, 1.21270059],
             [[0, 0, 0], [135, 51, 0], [0, 0, 0]],
-            0.9190449550,
+            0.9252426264,
         ),
     ],
 )
@@ -159,12 +159,13 @@ def test_binary_derivatives(rho: float, a: float, b: float) -> None:
         )
 
 
-@pytest.mark.parametrize("n", [4000, 40000])
+# the gap 1 - rho falls like 1 / n^4, so larger tables sit at float resolution
+@pytest.mark.parametrize("n", [4, 40])
 def test_concordant_boundary_mode(n: int) -> None:
     """Resolve the Boundary Gap of the Penalized Binary Mode."""
 
     def score(angle: float) -> float:
-        return n / (np.pi / 2 + angle) - 2 * np.tan(angle)
+        return n / (np.pi / 2 + angle) - 2 / n * np.tan(angle)
 
     expected = np.sin(brentq(score, 0, np.pi / 2))
     cuts = np.zeros((1, 1))
@@ -172,14 +173,41 @@ def test_concordant_boundary_mode(n: int) -> None:
     assert 1 - rho == pytest.approx(1 - expected, rel=2e-4, abs=0)
 
 
+def test_penalty_vanishes_on_interior_table() -> None:
+    """Match the Unpenalized Maximum Likelihood Estimate on an Interior Table."""
+    counts = np.array(
+        [[[310.0, 95.0, 40.0], [120.0, 160.0, 75.0], [30.0, 70.0, 100.0]]]
+    )
+    a, b = np.array([[-0.2, 0.7]]), np.array([[-0.4, 0.6]])
+    mle = minimize_scalar(
+        lambda z: -pair_likelihood(np.tanh([z]), a, b, counts)[0],
+        bounds=(-3, 3),
+        method="bounded",
+        options={"xatol": 1e-10},
+    )
+    rho = _fit_batch(counts, a, b)[0]
+    assert rho == pytest.approx(np.tanh(mle.x), abs=1e-4)
+
+
+def test_penalty_keeps_empty_cell_table_interior() -> None:
+    """Keep a 2x2 Table With an Empty Cell Off the Boundary.
+
+    With the first cut below the second, the empty cell has no mass at r = 1,
+    so the likelihood alone rises all the way to the boundary.
+    """
+    counts = np.array([[[60.0, 0.0], [25.0, 40.0]]])
+    rho = _fit_batch(counts, np.array([[-0.05]]), np.array([[0.47]]))[0]
+    assert 0.9 < rho < 1
+
+
 def test_quadrature_switch_influences() -> None:
     """Recover Binary Cell Influences at the Quadrature Switch."""
     counts = np.array([[[689.3212, 0.5201], [121.8278, 246.3099]]])
     a, b = np.array([[0.1]]), np.array([[0.5]])
-    rho = _fit_batch(counts, a, b)
-    # conditional-normal integration and the analytic binary score at 0.97999866
-    expected = [[9.83900935e-6, -8.16001001e-3], [-3.48358905e-5, 1.72302415e-5]]
-    assert rho[0] == pytest.approx(0.97999866, abs=1e-7)
+    rho = np.array([0.97999866])
+    # conditional-normal integration and the analytic binary score and
+    # curvature, with the penalty curvature over the table's total
+    expected = [[1.12844202e-5, -9.35876554e-3], [-3.99534965e-5, 1.97614697e-5]]
     np.testing.assert_allclose(
         pair_influences(rho, a, b, counts)[0][0], expected, rtol=1e-5
     )

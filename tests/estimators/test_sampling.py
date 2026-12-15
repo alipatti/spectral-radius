@@ -241,7 +241,8 @@ def test_refitted_binary_correlation_variance() -> None:
                 a,
             )[0] / np.sqrt(2 * np.pi)
             p = np.array([joint, u - joint, v - joint, 1 - u - v + joint])
-            return density * ((table / p) @ [1, -1, -1, 1]) - 2 * r / (1 - r * r)
+            penalty = 2 * r / (1 - r * r) / table.sum()
+            return density * ((table / p) @ [1, -1, -1, 1]) - penalty
 
         return brentq(score, 0.4, 0.98, xtol=1e-14)
 

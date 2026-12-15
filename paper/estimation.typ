@@ -59,7 +59,8 @@ I condition the walk on per-year estimates, for now using only the GSS items ask
   $
   by weighted maximum likelihood on the univariate and bivariate margins, each over the respondents who answered.
   Thresholds are fit under invariance and held fixed for the correlations.
-  Each correlation has the weak prior $p(rho) prop 1 - rho^2$, which keeps tables with an empty cell off the boundary.
+  Each correlation's log likelihood has the penalty $n^(-1) log(1 - rho^2)$, where $n$ is the pair's weighted count.
+  The penalty keeps tables with an empty cell off the boundary and moves an interior estimate by $O(n^(-2))$, well below its standard error.
   Let $hat(s)_o$ be the estimate and $V$ its sampling covariance, a sandwich over the non-binary items jointly and clustered by primary sampling unit within strata.
   The joint form matters because scale errors of two items covary roughly with their squared correlation, the shape of the kernel.
 

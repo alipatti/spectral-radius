@@ -12,17 +12,27 @@ from polarization.estimators.measurement import (
 from polarization.estimators.thresholds import ItemFit
 
 
+def penalty_weight(counts: np.ndarray) -> np.ndarray:
+    """Weight the Boundary Penalty by One Over Each Pair's Weighted Total.
+
+    The penalty only keeps sparse tables off the boundary. At this weight it
+    moves an interior mode by O(1 / n^2) rather than O(1 / n).
+    """
+    return 1 / counts.sum(axis=(-2, -1))
+
+
 def pair_posterior(
     r: np.ndarray, a: np.ndarray, b: np.ndarray, counts: np.ndarray
 ) -> np.ndarray:
-    return pair_likelihood(r, a, b, counts) + np.log1p(-r * r)
+    penalty = penalty_weight(counts) * np.log1p(-r * r)
+    return pair_likelihood(r, a, b, counts) + penalty
 
 
 def pair_influences(
     r: np.ndarray, a: np.ndarray, b: np.ndarray, counts: np.ndarray
 ) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
     score, information, left, right = pair_derivatives(r, a, b, counts)
-    information += 2 * (1 + r * r) / (1 - r * r) ** 2
+    information += penalty_weight(counts) * 2 * (1 + r * r) / (1 - r * r) ** 2
     return (
         score / information[:, None, None],
         left / information[:, None],
