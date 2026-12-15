@@ -1,13 +1,20 @@
 #import "@ali/template:0.3.0" as ali
 #import ali: cov, inner, var
 
-// name a figure's items and their labels inline, as written by the figures command
-#let items(name) = (
-  json("/output/figures/" + name + ".json")
-    .pairs()
-    .map(((item, label)) => [“#item” (#label)])
-    .join(", ", last: ", and ")
-)
+// the year, base year, and items of a figure, as written by the figures command
+#let figure-data(name) = json("/output/figures/" + name + ".json")
+
+// name a figure's items and their labels inline
+#let items(name) = {
+  let entries = figure-data(name).items.pairs().map(((item, label)) => [“#item” (#label)])
+  if entries.len() == 2 { entries.join(" and ") } else { entries.join(", ", last: ", and ") }
+}
+
+// the figure's year in its base year's units
+#let years(name) = {
+  let data = figure-data(name)
+  [in #data.year, in #data.base units]
+}
 
 = Estimands <sec:estimands>
 
@@ -42,7 +49,8 @@ It rises when scales become unequal and rises further when the high-variance ite
   {
     image("/output/figures/gss-factor-ellipses.pdf")
     ali.figure-notes[
-      One-standard-deviation contours of latent covariances for GSS item pairs in 2018, in 1988 units.
+      One-standard-deviation contours of latent covariances for GSS item pairs #years("gss-factor-ellipses").
+      Pairs are illustrative, chosen from all pairs for showing each factor most clearly.
       Each panel names its vertical item first.
       Items are #items("gss-factor-ellipses").
     ]
@@ -70,7 +78,7 @@ The alignment rises as within-group disagreement rotates onto between-group disa
     image("/output/figures/gss-party-ellipses.pdf")
     ali.figure-notes[
       Within-party covariance $W_t$ around each party's mean, as in @fig:factor-ellipses.
-      Values are plug-in estimates.
+      Between covariances are corrected for noise in the group means.
       Items are #items("gss-party-ellipses").
     ]
   },

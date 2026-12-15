@@ -14,7 +14,14 @@ from polarization.cache import cached_fit
 from polarization.data.anes import load_anes
 from polarization.data.gss import load_gss
 from polarization.data.survey import Survey
-from polarization.ellipses import Pair, covariance_panels, group_panels, items
+from polarization.ellipses import (
+    Layout,
+    Pair,
+    covariance_layers,
+    group_layers,
+    items,
+    panels,
+)
 from polarization.estimators.correction import Correction
 from polarization.figures import between_within, decomposition, growth_intervals, paths
 from polarization.latent import LatentFit
@@ -44,20 +51,27 @@ SOURCES: dict[Source, tuple[Callable[[], Survey], Spec]] = {
 }
 
 # item pairs whose latest-year covariance shows one factor or term most clearly,
-# picked by screening every pair. a figure is drawn for each source (and cut)
-FACTOR_PAIRS: dict[Source, tuple[Pair, ...]] = {
-    "gss": (
-        Pair("Scale", ("nateduc", "homosex")),
-        Pair("Concentration", ("helppoor", "eqwlth")),
-        Pair("Reinforcement", ("nateduc", "natspac")),
-    )
-}
-GROUP_PAIRS: dict[tuple[Source, str], tuple[Pair, ...]] = {
-    ("gss", "party"): (
-        Pair("Within", ("natcrime", "natdrug")),
-        Pair("Cross-Cutting", ("cappun", "abhlth")),
-        Pair("Aligned", ("helppoor", "helpsick")),
-    )
+# picked by screening every pair on the same estimates, so each overstates its
+# feature a little
+ELLIPSES: dict[str, tuple[Source, Layout, tuple[Pair, ...]]] = {
+    "gss-factor-ellipses": (
+        "gss",
+        covariance_layers,
+        (
+            Pair("Scale", ("nateduc", "homosex")),
+            Pair("Concentration", ("helppoor", "eqwlth")),
+            Pair("Reinforcement", ("nateduc", "natspac")),
+        ),
+    ),
+    "gss-party-ellipses": (
+        "gss",
+        partial(group_layers, grouping="party"),
+        (
+            Pair("Within", ("natcrime", "natdrug")),
+            Pair("Cross-Cutting", ("cappun", "abhlth")),
+            Pair("Aligned", ("helppoor", "helpsick")),
+        ),
+    ),
 }
 
 app = App(help="Fit the latent covariance model and its robustness checks.")
@@ -90,10 +104,10 @@ def fit_headline(source: Source = "gss", correction: Correction = "iterated") ->
     if groups:
         group_draws(result, groups, rng).write_parquet(directory / "groups.parquet")
 
-    # point estimates for drawing latent covariances, after every draw above so
-    # that adding them leaves the other outputs' random numbers unchanged
+    # point estimates for drawing latent covariances, on their own stream so the
+    # draws above don't depend on them
     prepared = prepare(survey, spec)
-    LatentFit.from_fit(result, prepared, groups, rng).save(directory)
+    LatentFit.from_fit(result, prepared, groups, rng.spawn(1)[0]).save(directory)
 
 
 @app.command
@@ -127,25 +141,19 @@ def figures() -> None:
             name = f"{path.parent.name}-{grouping}"
             ap.plot.save_figure(figure, name, OUTPUT / "figures")
 
-    ellipses = [
-        (f"{source}-factor-ellipses", source, pairs, covariance_panels)
-        for source, pairs in FACTOR_PAIRS.items()
-    ] + [
-        (
-            f"{source}-{grouping}-ellipses",
-            source,
-            pairs,
-            partial(group_panels, grouping=grouping),
-        )
-        for (source, grouping), pairs in GROUP_PAIRS.items()
-    ]
-
-    for name, source, pairs, draw in ellipses:
+    for name, (source, layers, pairs) in ELLIPSES.items():
         latent = LatentFit.load(OUTPUT / source)
-        ap.plot.save_figure(draw(latent, pairs), name, OUTPUT / "figures")
-        # the paper lists each figure's items under it from this file
-        labels = latent.labels(items(pairs))
-        (OUTPUT / "figures" / f"{name}.json").write_text(json.dumps(labels, indent=2))
+        year = latent.years[-1]
+        ap.plot.save_figure(
+            panels(latent, pairs, layers, year), name, OUTPUT / "figures"
+        )
+        # the paper names each figure's years and items from this file
+        context = {
+            "year": year,
+            "base": latent.years[0],
+            "items": latent.labels(items(pairs)),
+        }
+        (OUTPUT / "figures" / f"{name}.json").write_text(json.dumps(context, indent=2))
 
     for path in sorted((OUTPUT / "draws").glob("*.parquet")):
         draws = pl.read_parquet(path)

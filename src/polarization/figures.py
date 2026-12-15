@@ -92,10 +92,10 @@ def paths(
 
 
 FACTORS = {
-    "squared_norm": r"Total $\|\Sigma_t\|^2$",
-    "trace": r"Scale $(\mathrm{tr}\,\Sigma_t)^2$",
-    "concentration": r"Concentration $P(R_t)$",
-    "reinforcement": r"Reinforcement $\gamma_t$",
+    "squared_norm": f"Total ${SYMBOLS['squared_norm']}$",
+    "trace": f"Scale $({SYMBOLS['trace']})^2$",
+    "concentration": f"Concentration ${SYMBOLS['concentration']}$",
+    "reinforcement": f"Reinforcement ${SYMBOLS['reinforcement']}$",
 }
 
 # log changes are plotted as is and labeled by the percent change they imply
@@ -133,7 +133,7 @@ def decomposition(summary: pl.DataFrame) -> pn.ggplot:
 SPLIT = {
     "between_share": r"Between $\|B_t\|^2$",
     "cross_share": r"Cross $2\,\mathrm{tr}(W_t B_t)$",
-    "alignment": r"Alignment $\cos\theta_t$",
+    "alignment": f"Alignment ${SYMBOLS['alignment']}$",
 }
 
 
