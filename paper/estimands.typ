@@ -1,6 +1,14 @@
 #import "@ali/template:0.3.0" as ali
 #import ali: cov, inner, var
 
+// name a figure's items and their labels inline, as written by the figures command
+#let items(name) = (
+  json("/output/figures/" + name + ".json")
+    .pairs()
+    .map(((item, label)) => [“#item” (#label)])
+    .join(", ", last: ", and ")
+)
+
 = Estimands <sec:estimands>
 
 The full object $Sigma_t$ is too high-dimensional to be the headline estimand, so I focus on its Frobenius norm, which is the spread of similarity between two random respondents:
@@ -30,6 +38,18 @@ $
 Reinforcement is one when all scales are equal.
 It rises when scales become unequal and rises further when the high-variance items correlate with each other.
 
+#figure(
+  {
+    image("/output/figures/gss-factor-ellipses.pdf")
+    ali.figure-notes[
+      One-standard-deviation contours of latent covariances for GSS item pairs in 2018, in 1988 units.
+      Each panel names its vertical item first.
+      Items are #items("gss-factor-ellipses").
+    ]
+  },
+  caption: [Scale, Concentration, and Reinforcement in Item Pairs],
+) <fig:factor-ellipses>
+
 == Between Versus Within Groups
 
 For a respondent with opinion $z$ in group $g$, the covariance decomposes as
@@ -44,3 +64,15 @@ $
   cos theta & := tr(W B) slash (norm(W) norm(B)) in [0, 1] && #h(1in) #[(alignment)]
 $
 The alignment rises as within-group disagreement rotates onto between-group disagreement.
+
+#figure(
+  {
+    image("/output/figures/gss-party-ellipses.pdf")
+    ali.figure-notes[
+      Within-party covariance $W_t$ around each party's mean, as in @fig:factor-ellipses.
+      Values are plug-in estimates.
+      Items are #items("gss-party-ellipses").
+    ]
+  },
+  caption: [Within, Cross-Cutting, and Aligned Party Differences],
+) <fig:party-ellipses>

@@ -4,6 +4,7 @@ from pathlib import Path
 import polars as pl
 
 # retain data explorer wording and topic memberships alongside recoding decisions.
+# a `label` here replaces the stata label where that one leans on a battery's stem.
 QUESTIONNAIRE = {
     row["item"]: row
     for row in map(
@@ -35,7 +36,9 @@ def item_metadata(stata: pl.DataFrame) -> pl.DataFrame:
             for code in range(min(endpoints), max(endpoints) + 1)
             if code not in info.get("exclude", ())
         ]
-        rows.append((name, codes, label, info["text"], info["topic"]))
+        rows.append(
+            (name, codes, info.get("label", label), info["text"], info["topic"])
+        )
 
     return pl.DataFrame(
         rows,

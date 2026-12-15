@@ -16,7 +16,7 @@ resolution-markers = [
 [[package]]
 name = "alipatti"
 version = "0.1.0"
-source = { git = "https://github.com/alipatti/dotfiles?subdirectory=libraries%2Fpython#37548bf325487620481c127036058121559aab83" }
+source = { git = "https://github.com/alipatti/dotfiles?subdirectory=libraries%2Fpython#ef502ad7b8597a3504cb01ffebfd1071fe9d1c52" }
 
 [package.optional-dependencies]
 plot = [

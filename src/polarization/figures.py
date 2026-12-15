@@ -7,18 +7,26 @@ baseline, so "the headline with X changed" is a filter on the specs.
 
 import math
 from collections.abc import Sequence
+from typing import Any
 
 import alipatti as ap
 import plotnine as pn
 import polars as pl
 
+# mathtext for each estimand, without dollar signs so labels can build on them
+SYMBOLS = {
+    "squared_norm": r"\|\Sigma_t\|^2",
+    "trace": r"\mathrm{tr}\,\Sigma_t",
+    "concentration": r"P(R_t)",
+    "reinforcement": r"\gamma_t",
+    "between_share": r"\|B_t\|^2 / \|\Sigma_t\|^2",
+    "alignment": r"\cos\theta_t",
+}
+
 LABELS = {
-    "squared_norm": r"$\|\Sigma_t\|^2$",
-    "trace": r"$\mathrm{tr}\,\Sigma_t$",
-    "concentration": r"$P(R_t)$",
+    **{name: f"${symbol}$" for name, symbol in SYMBOLS.items()},
     "mean_log_variance": r"Mean $\log \sigma_{tj}^2$",
-    "reinforcement": r"$\gamma_t$",
-    "identifying_squared_norm": r"Identifying $\|\Sigma_t\|^2$",
+    "identifying_squared_norm": rf"Identifying ${SYMBOLS['squared_norm']}$",
 }
 
 HEADLINE = ("squared_norm", "trace", "concentration")
@@ -43,6 +51,14 @@ def _specs(data: pl.DataFrame) -> list[str]:
 def _baseline(data: pl.DataFrame) -> pl.DataFrame:
     return data.filter(pl.col("label") == _specs(data)[0])
 
+
+# faint dotted lines mark a reference level, like zero or the base year's spread
+REFERENCE: dict[str, Any] = {
+    "color": "black",
+    "linetype": "dotted",
+    "size": 0.3,
+    "alpha": 0.5,
+}
 
 THEME = ap.plot.theme_ali() + pn.theme(
     axis_title=pn.element_blank(),
@@ -100,9 +116,7 @@ def decomposition(summary: pl.DataFrame) -> pn.ggplot:
     )
     return (
         pn.ggplot(data, pn.aes("year", "p50", color="estimand", fill="estimand"))
-        + pn.geom_hline(
-            yintercept=0, color="black", linetype="dotted", size=0.3, alpha=0.5
-        )
+        + pn.geom_hline(yintercept=0, **REFERENCE)
         + pn.geom_ribbon(pn.aes(ymin="p05", ymax="p95"), alpha=0.3, color="none")
         + pn.geom_line()
         + pn.facet_wrap("panel", ncol=1, scales="free_y")
@@ -137,9 +151,7 @@ def between_within(summary: pl.DataFrame) -> pn.ggplot:
     )
     return (
         pn.ggplot(data, pn.aes("year", "p50", color="estimand", fill="estimand"))
-        + pn.geom_hline(
-            yintercept=0, color="black", linetype="dotted", size=0.3, alpha=0.5
-        )
+        + pn.geom_hline(yintercept=0, **REFERENCE)
         + pn.geom_ribbon(pn.aes(ymin="p05", ymax="p95"), alpha=0.3, color="none")
         + pn.geom_line()
         + pn.facet_wrap("panel", ncol=1, scales="free_y")

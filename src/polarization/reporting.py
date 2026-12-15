@@ -4,6 +4,7 @@ import numpy as np
 import polars as pl
 
 from polarization.estimands import Estimands, estimands, squared_norm
+from polarization.estimators.first_stage import FirstStage
 from polarization.estimators.groups import GroupFit
 from polarization.estimators.sampling import KernelFit
 from polarization.estimators.thresholds import ItemFit
@@ -89,6 +90,43 @@ def estimand_draws(
         for name, value in _year_draws(paths[:, t], kernel, identifying, rng).items()
     ]
     return pl.concat(frames)
+
+
+def variance_draws(
+    fit: TwoStageFit,
+    rng: np.random.Generator,
+    size: int = 1000,
+) -> pl.DataFrame:
+    """Draw Each Item's Log Variance by Year in Long Form."""
+    paths = fit.posterior.draw(rng, size)
+    stage = fit.first_stage
+    years, items = np.meshgrid(stage.years, stage.items, indexing="ij")
+    return pl.DataFrame(
+        {
+            "year": np.tile(years.ravel(), size),
+            "item": np.tile(items.ravel(), size),
+            "draw": np.repeat(np.arange(size), years.size),
+            "value": paths.ravel(),
+        },
+        schema_overrides={"year": pl.Int64},
+    )
+
+
+def correlation_table(stage: FirstStage) -> pl.DataFrame:
+    """List Each Year's Signed Pair Correlations Under Item Names."""
+    items = np.array(stage.items)
+    return pl.concat(
+        pl.DataFrame(
+            {
+                "year": year,
+                "item_a": items[kernel.left],
+                "item_b": items[kernel.right],
+                "rho": kernel.rho,
+            },
+            schema_overrides={"year": pl.Int64},
+        )
+        for year, kernel in zip(stage.years.tolist(), stage.kernels, strict=True)
+    )
 
 
 def _weighted_sum(variances: np.ndarray, entries: np.ndarray) -> np.ndarray:
