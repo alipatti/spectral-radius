@@ -78,9 +78,9 @@ $
 $
 where
 $
-          B & := cov(EE(z mid(|) g))                       && #h(1in) #[(covariance between groups)] \
-          W & := EE(cov(z mid(|) g))                       && #h(1in) #[(covariance within groups)] \
-  cos theta & := tr(W B) slash (norm(W) norm(B)) in [0, 1] && #h(1in) #[(alignment)]
+          B & := cov(EE(z mid(|) g))                          && #h(1in) #[(covariance between groups)] \
+          W & := EE(cov(z mid(|) g))                          && #h(1in) #[(covariance within groups)] \
+  cos theta & := inner(W, B) / (norm(W) norm(B)) in [0, 1] && #h(1in) #[(alignment)]
 $
 The alignment rises as within-group disagreement rotates onto between-group disagreement.
 
