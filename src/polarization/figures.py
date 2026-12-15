@@ -105,7 +105,9 @@ LOG_PERCENT = pn.scale_y_continuous(
     breaks=[math.log1p(p) for p in PERCENTS],
     labels=[f"{p:+.0%}".replace("+0%", "0%") for p in PERCENTS],
 )
-DECOMPOSITION_HEIGHT = 2.4
+FIGURE_HEIGHT = 2.4
+# short enough to share a page with the total
+DECOMPOSITION_HEIGHT = 3.2
 
 
 def _bands(data: pl.DataFrame) -> pn.ggplot:
@@ -125,7 +127,7 @@ def total(summary: pl.DataFrame) -> pn.ggplot:
     return (
         _bands(summary.filter(estimand="squared_norm"))
         + LOG_PERCENT
-        + pn.theme(figure_size=(6.5, DECOMPOSITION_HEIGHT))
+        + pn.theme(figure_size=(6.5, FIGURE_HEIGHT))
     )
 
 
@@ -135,6 +137,7 @@ def _small_multiples(
     scale: pn.scale_y_continuous,
     scales: Literal["fixed", "free_y"] = "fixed",
     nrow: int = 1,
+    height: float = FIGURE_HEIGHT,
 ) -> pn.ggplot:
     """Give Each Estimand Its Own Panel, on a Shared Axis Unless `scales` Frees It."""
     names = pl.Enum(labels.values())
@@ -146,7 +149,7 @@ def _small_multiples(
         _bands(data)
         + pn.facet_wrap("estimand", nrow=nrow, scales=scales)
         + scale
-        + pn.theme(figure_size=(6.5, nrow * DECOMPOSITION_HEIGHT))
+        + pn.theme(figure_size=(6.5, height))
     )
 
 
@@ -157,6 +160,7 @@ def decomposition(factors: pl.DataFrame, terms: pl.DataFrame) -> pn.ggplot:
         FACTORS | TERMS,
         LOG_PERCENT,
         nrow=2,
+        height=DECOMPOSITION_HEIGHT,
     )
 
 
