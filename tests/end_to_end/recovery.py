@@ -27,6 +27,7 @@ from polarization.data.simulated import (
     simulate,
 )
 from polarization.data.survey import Survey
+from polarization.estimators.correction import Correction
 from polarization.estimators.groups import fit_groups
 from polarization.estimators.two_stage import TwoStageFit, fit_two_stage
 from polarization.reporting import estimand_draws, group_draws
@@ -133,12 +134,16 @@ SCENARIOS = {
 }
 
 
-def posterior_summary(survey: Survey, seed: int) -> tuple[pl.DataFrame, TwoStageFit]:
+def posterior_summary(
+    survey: Survey, seed: int, correction: Correction = "bootstrap"
+) -> tuple[pl.DataFrame, TwoStageFit]:
     """Fit Both Stages and the Party Means, Then Summarize Each Estimand's Draws.
 
     Bias corrections enter here, so that every scenario and test picks them up.
     """
-    fit = fit_two_stage(survey, np.random.default_rng(1000 + seed))
+    fit = fit_two_stage(
+        survey, np.random.default_rng(1000 + seed), correction=correction
+    )
     rng = np.random.default_rng(3000 + seed)
     groups = {"party": fit_groups(survey, fit.first_stage, "party")}
     draws = pl.concat(
@@ -172,7 +177,10 @@ class Replication:
     walk: pl.DataFrame
 
 
-def run_replication(name: str, seed: int) -> Replication:
+@cache
+def run_replication(
+    name: str, seed: int, correction: Correction = "bootstrap"
+) -> Replication:
     """Simulate One Survey, Fit It, and Line Its Summaries Up With the Targets."""
     scenario = SCENARIOS[name]
     survey, truth = simulate(scenario.config(seed))
@@ -188,8 +196,13 @@ def run_replication(name: str, seed: int) -> Replication:
 
     items = tuple(survey.items["item"].unique().sort())
     truth = truth.restricted(items)
-    summary, fit = posterior_summary(survey, seed)
-    keys = {"scenario": name, "population": scenario.population, "seed": seed}
+    summary, fit = posterior_summary(survey, seed, correction)
+    keys = {
+        "scenario": name,
+        "population": scenario.population,
+        "seed": seed,
+        "correction": correction,
+    }
     estimands = summary.join(
         targets(scenario.population, seed, items),
         on=["year", "estimand"],
@@ -216,16 +229,21 @@ def run_replication(name: str, seed: int) -> Replication:
     return Replication(estimands, walk)
 
 
-@cache
-def replicate(name: str, replications: int) -> tuple[Replication, ...]:
-    """Run the First Replications of a Scenario on Its Own Seeds."""
+def replicate(
+    name: str, replications: int, correction: Correction = "bootstrap"
+) -> tuple[Replication, ...]:
+    """Run the First Replications of a Scenario on Its Own Seeds.
+
+    Replications are cached by seed, so a shorter run reuses a longer one's.
+    """
     seeds = SCENARIOS[name].seeds[:replications]
-    return tuple(run_replication(name, seed) for seed in seeds)
+    return tuple(run_replication(name, seed, correction) for seed in seeds)
 
 
 def recovery(
     names: Iterable[str],
     replications: int | None = None,
+    correction: Correction = "bootstrap",
 ) -> tuple[pl.DataFrame, pl.DataFrame]:
     """Stack the Estimand Summaries and Walk Checks of Several Scenarios.
 
@@ -234,7 +252,9 @@ def recovery(
     runs = [
         run
         for name in names
-        for run in replicate(name, replications or SCENARIOS[name].replications)
+        for run in replicate(
+            name, replications or SCENARIOS[name].replications, correction
+        )
     ]
     return (
         pl.concat(run.estimands for run in runs),

@@ -33,3 +33,4 @@ paper/latex/generated/
 *.ps
 *-blx.bib
 *SAVE-ERROR
+/cache/

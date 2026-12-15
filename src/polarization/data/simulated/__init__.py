@@ -238,7 +238,7 @@ class Truth:
                             cuts, self.party_covariance[t, j] / sd[t, j], m
                         )[groups],
                         shares[groups],
-                    )[0]
+                    ).means
                     for j, item in enumerate(self.items)
                 ]
             )

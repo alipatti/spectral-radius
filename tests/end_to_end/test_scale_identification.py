@@ -6,6 +6,7 @@ from polarization.data.simulated import SimulationConfig, simulate
 from polarization.data.survey import Survey
 from polarization.estimands import squared_norm
 from polarization.estimators.two_stage import fit_two_stage
+from polarization.reporting import estimand_draws
 
 pytestmark = pytest.mark.slow
 SUBSETS = (12, 6, 3, 1)
@@ -41,22 +42,20 @@ def trend_intervals() -> pl.DataFrame:
             )
             rng = np.random.default_rng([2026, seed, count])
             fit = fit_two_stage(panel, rng, hyper_draws=1024)
-            paths = fit.posterior.draw(rng, 1024)
-            norms = []
-            actual = []
-
+            norms = (
+                estimand_draws(fit, rng, 1024)
+                .filter(estimand="squared_norm")
+                .sort("year")["value"]
+                .to_numpy()
+                .reshape(-1, 1024)
+            )
             idx = [truth.items.index(name) for name in fit.first_stage.items]
+            actual = [
+                squared_norm(np.exp(truth.s[t, idx]), truth.R[t][np.ix_(idx, idx)] ** 2)
+                for t in (0, -1)
+            ]
 
-            for t in (0, -1):
-                kernel = fit.first_stage.kernels[t].draw(rng, len(paths))
-                norms.append(squared_norm(np.exp(paths[:, t]), kernel))
-                actual.append(
-                    squared_norm(
-                        np.exp(truth.s[t, idx]), truth.R[t][np.ix_(idx, idx)] ** 2
-                    )
-                )
-
-            low, high = np.quantile(norms[1] / norms[0], [0.05, 0.95])
+            low, high = np.quantile(norms[-1] / norms[0], [0.05, 0.95])
             rows.append(
                 (seed, count, high - low, bool(low <= actual[1] / actual[0] <= high))
             )

@@ -1,5 +1,7 @@
-from dataclasses import dataclass
+from collections.abc import Iterator
+from dataclasses import dataclass, replace
 from functools import cached_property
+from typing import Self
 
 import numpy as np
 import polars as pl
@@ -54,8 +56,22 @@ class SurveyYear:
     categories: np.ndarray
     answers: np.ndarray
     weights: np.ndarray
-    membership: csr_array
+    clusters: np.ndarray
+    """Cluster index of each respondent."""
     strata: np.ndarray
+    """Stratum of each cluster, None when unstratified."""
+
+    @cached_property
+    def membership(self) -> csr_array:
+        """Map Respondents to Their Clusters, Scaled by Their Weights."""
+        return csr_array(
+            (self.weights, (self.clusters, np.arange(len(self.weights)))),
+            shape=(len(self.strata), len(self.weights)),
+        )
+
+    def reweighted(self, factors: np.ndarray) -> Self:
+        """Scale Each Respondent's Weight, as a Replicate Does."""
+        return replace(self, weights=self.weights * factors)
 
     @cached_property
     def offsets(self) -> np.ndarray:
@@ -97,20 +113,79 @@ def prepare_years(survey: Survey) -> tuple[SurveyYear, ...]:
             np.searchsorted(ids, obs["respondent_id"]),
         ] = obs["response"].to_numpy() - 1
         strata = group.unique("cluster").sort("cluster")["stratum"].to_numpy()
-        weights = group["weight"].to_numpy()
-        membership = csr_array(
-            (weights, (group["cluster"].to_numpy(), np.arange(len(ids)))),
-            shape=(len(strata), len(ids)),
-        )
         result.append(
             SurveyYear(
                 key[0],
                 names,
                 fields["n_categories"].to_numpy(),
                 answers,
-                weights,
-                membership,
+                group["weight"].to_numpy(),
+                group["cluster"].to_numpy(),
                 strata,
             )
         )
     return tuple(result)
+
+
+# random groups of clusters per year, one deleted in each replicate
+GROUPS = 15
+
+
+@dataclass(frozen=True)
+class Replicates:
+    """Store Jackknife Replicate Weight Factors for Every Year.
+
+    Replicate r multiplies year t's weights by `factors[t][r]`, and
+    `jackknife_bias` combines a statistic's replicates with `coefficients`.
+    """
+
+    factors: tuple[np.ndarray, ...]
+    """Weight factors shaped (replicates, respondents), by year."""
+    coefficients: np.ndarray
+
+    def __len__(self) -> int:
+        return len(self.coefficients)
+
+    def reweighted(
+        self, designs: tuple[SurveyYear, ...]
+    ) -> Iterator[tuple[SurveyYear, ...]]:
+        """Reweight Every Year's Design, One Replicate at a Time."""
+        for r in range(len(self)):
+            yield tuple(
+                design.reweighted(factors[r])
+                for design, factors in zip(designs, self.factors, strict=True)
+            )
+
+
+def jackknife_bias(
+    replicated: np.ndarray, estimate: np.ndarray, coefficients: np.ndarray
+) -> np.ndarray:
+    """Estimate Bias as sum_r c_r (f_r - f), With Replicates on the First Axis."""
+    return np.tensordot(coefficients, replicated - estimate, axes=1)
+
+
+def jackknife_replicates(
+    designs: tuple[SurveyYear, ...],
+    groups: int = GROUPS,
+    seed: int = 0,
+) -> Replicates:
+    """Build Grouped Jackknife Replicates for Any Design.
+
+    Each year's clusters, PSUs or else single respondents, go at random into
+    `groups` groups of near-equal size. Replicate r deletes group r in every
+    year at once, since years are independent samples, and scales the rest of
+    the year by K / (K - 1). The bias estimate is (K - 1) times the mean
+    replicate less the full-sample estimate, so each coefficient is
+    (K - 1) / K.
+    """
+    rng = np.random.default_rng(seed)
+    factors = []
+
+    for design in designs:
+        n_clusters = len(design.strata)
+        group = rng.permutation(n_clusters) % groups
+        factor = np.full((groups, n_clusters), groups / (groups - 1))
+        factor[group, np.arange(n_clusters)] = 0
+        factors.append(factor[:, design.clusters])
+
+    return Replicates(tuple(factors), np.full(groups, (groups - 1) / groups))

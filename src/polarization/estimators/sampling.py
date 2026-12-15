@@ -3,27 +3,91 @@ from functools import cached_property
 
 import numpy as np
 
-from polarization.data.design import SurveyYear
+from polarization.data.design import SurveyYear, jackknife_bias
+from polarization.estimators.correction import Estimate, variance
 from polarization.estimators.correlations import fitted_pairs
 from polarization.estimators.thresholds import CutInfluence, ItemFit
 from polarization.estimators.walk import ScaleObservations
 
 
 @dataclass(frozen=True)
+class CutProjection:
+    """Map One Year's Cut Parameters to the Influence Rows Its Estimates Share.
+
+    Columns are the cut parameters of the year's items in item order. `own`
+    holds the year's cluster rows. Thresholds pool years, so cuts also move
+    with other years' clusters, and `shared` compresses those rows without
+    changing their covariance. Every estimate of the year projects through the
+    same rows, so their multiplier draws stay joint.
+    """
+
+    own: np.ndarray
+    shared: np.ndarray
+    offsets: np.ndarray
+    """Column offsets of each item's cuts."""
+
+    def rows(self, totals: np.ndarray, sensitivity: np.ndarray) -> np.ndarray:
+        """Add Cut Noise to an Estimate's Own Cluster Totals.
+
+        `sensitivity` maps cut parameters to the estimate, shaped (cuts, entries).
+        """
+        return np.vstack((totals + self.own @ sensitivity, self.shared @ sensitivity))
+
+
+def cut_projection(
+    cluster: SurveyYear,
+    cuts: dict[tuple[int, str], CutInfluence],
+    cluster_rows: dict[int, slice],
+) -> CutProjection:
+    """Project Every Item's Cut Influence Onto the Year's Shared Rows."""
+    widths = cluster.categories - 1
+    offsets = np.r_[0, np.cumsum(widths)]
+    projected = np.zeros((max(r.stop for r in cluster_rows.values()), offsets[-1]))
+
+    for i, item in enumerate(cluster.items):
+        cut = cuts[cluster.year, item]
+        projected[cut.rows, offsets[i] : offsets[i + 1]] = cut.scores @ cut.jacobian
+
+    own = cluster_rows[cluster.year]
+    outside = np.vstack((projected[: own.start], projected[own.stop :]))
+    active = np.any(outside != 0, axis=0)
+    shared = np.zeros((active.sum(), offsets[-1]))
+
+    if active.any():
+        eigenvalues, basis = np.linalg.eigh(outside[:, active].T @ outside[:, active])
+        shared[:, active] = (basis * np.sqrt(eigenvalues.clip(min=0))) @ basis.T
+
+    return CutProjection(projected[own], shared, offsets)
+
+
+@dataclass(frozen=True)
 class KernelFit:
-    """Store Pair Estimates and Joint Multiplier Factors for One Year."""
+    """Store One Year's Signed Pair Correlations, Influences, and Jackknife Refits.
+
+    Rows of `influences` are the year's clusters, in the order of the year's
+    design, followed by the rows of its `CutProjection`.
+    """
 
     left: np.ndarray
     right: np.ndarray
     rho: np.ndarray
     influences: np.ndarray
     n_items: int
+    replicates: np.ndarray
+    """Pair correlations refit under each jackknife replicate, if any."""
+    coefficients: np.ndarray | None
+    """Jackknife bias coefficients, None under the bootstrap."""
 
     @cached_property
     def variance(self) -> np.ndarray:
-        return np.einsum("cp,cp->p", self.influences, self.influences)
+        return variance(self.influences)
+
+    @property
+    def estimate(self) -> Estimate:
+        return Estimate(self.rho, self.influences, self.replicates)
 
     def matrix(self, pairs: np.ndarray) -> np.ndarray:
+        """Fill Pair Values Into Matrices With a Unit Diagonal."""
         matrix = np.broadcast_to(
             np.eye(self.n_items), (*pairs.shape[:-1], self.n_items, self.n_items)
         ).copy()
@@ -32,35 +96,24 @@ class KernelFit:
 
     @property
     def corrected(self) -> np.ndarray:
-        return self.matrix(self.rho**2 - self.variance)
+        """Bias-Corrected Squared Correlations.
 
-    @cached_property
-    def multiplier_factor(self) -> np.ndarray:
-        if self.influences.shape[0] > self.influences.shape[1]:
-            return np.linalg.qr(self.influences, mode="r")
-        return self.influences
+        Under the bootstrap, the mean square of the multiplier draws exceeds
+        the plug-in square by exactly the sampling variance.
+        """
+        squared = self.rho**2
 
-    def draw_pairs(self, rng: np.random.Generator, size: int) -> np.ndarray:
-        """Draw Signed Pair Correlations From the Clustered Multipliers."""
-        delta = (
-            rng.standard_normal((size, len(self.multiplier_factor)))
-            @ self.multiplier_factor
-        )
-        return self.rho + delta
+        if self.coefficients is None:
+            return self.matrix(squared - self.variance)
 
-    def squared(self, pairs: np.ndarray) -> np.ndarray:
-        """Map Pair Draws to Squared Correlations Centered on `corrected`."""
-        return self.matrix(pairs**2 - 2 * self.variance)
-
-    def draw(self, rng: np.random.Generator, size: int) -> np.ndarray:
-        return self.squared(self.draw_pairs(rng, size))
+        bias = jackknife_bias(self.replicates**2, squared, self.coefficients)
+        return self.matrix(squared - bias)
 
 
 def fit_year_kernel(
     cluster: SurveyYear,
+    projection: CutProjection,
     fits: dict[str, ItemFit],
-    cuts: dict[tuple[int, str], CutInfluence],
-    cluster_rows: dict[int, slice],
 ) -> KernelFit:
     """Estimate and Linearize the Annual Upper Triangle."""
     items = cluster.items
@@ -73,7 +126,6 @@ def fit_year_kernel(
     padded[first[pairs], :, pairs] = da
     padded[second[pairs], :, pairs] = db
     sensitivity = padded[np.arange(da.shape[1]) < widths[:, None]]
-    offsets_by_item = np.r_[0, np.cumsum(widths)]
 
     # bound the respondent-by-pair score matrix
     totals = np.zeros((len(cluster.strata), len(first)))
@@ -86,27 +138,15 @@ def fit_year_kernel(
             np.where((a >= 0) & (b >= 0), scores, 0).T
         )
 
-    projected = np.zeros(
-        (max(r.stop for r in cluster_rows.values()), offsets_by_item[-1])
+    return KernelFit(
+        first,
+        second,
+        rho,
+        projection.rows(totals, sensitivity),
+        len(items),
+        np.empty((0, len(rho))),
+        None,
     )
-    for i, item in enumerate(items):
-        cut = cuts[cluster.year, item]
-        projected[cut.rows, offsets_by_item[i] : offsets_by_item[i + 1]] = (
-            cut.scores @ cut.jacobian
-        )
-    own = cluster_rows[cluster.year]
-    totals += projected[own] @ sensitivity
-    outside = np.vstack((projected[: own.start], projected[own.stop :]))
-    active = np.any(outside != 0, axis=0)
-
-    if active.any():
-        # compress the independent Gaussian multipliers from other survey years
-        shared = outside[:, active]
-        eigenvalues, basis = np.linalg.eigh(shared.T @ shared)
-        factor = (basis * np.sqrt(eigenvalues.clip(min=0))) @ basis.T
-        totals = np.vstack((totals, factor @ sensitivity[active]))
-
-    return KernelFit(first, second, rho, totals, len(items))
 
 
 def cluster_rows(years: tuple[SurveyYear, ...]) -> dict[int, slice]:

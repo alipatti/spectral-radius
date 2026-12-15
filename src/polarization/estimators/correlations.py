@@ -89,7 +89,7 @@ def _fit_batch(counts: np.ndarray, a: np.ndarray, b: np.ndarray) -> np.ndarray:
     )
 
 
-def fitted_pairs(
+def _occupied_pairs(
     design: SurveyYear, fits: dict[str, ItemFit], left: np.ndarray, right: np.ndarray
 ) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
     """Fit Occupied Pair Tables in Annual Upper-Triangle Coordinates."""
@@ -123,4 +123,21 @@ def fitted_pairs(
         ]
         raise ValueError(f"Unidentified Correlations: {invalid}")
 
+    return pairs, rho, a, b, tables
+
+
+def fitted_pairs(
+    design: SurveyYear, fits: dict[str, ItemFit], left: np.ndarray, right: np.ndarray
+) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
+    """Fit Occupied Pairs With Their Score Cells and Cut Sensitivities."""
+    pairs, rho, a, b, tables = _occupied_pairs(design, fits, left, right)
     return pairs, rho, *pair_influences(rho, a, b, tables)
+
+
+def pair_correlations(design: SurveyYear, fits: dict[str, ItemFit]) -> np.ndarray:
+    """Fit the Annual Upper Triangle, NaN Where No One Answered Both Items."""
+    left, right = np.triu_indices(len(design.items), 1)
+    pairs, rho, *_ = _occupied_pairs(design, fits, left, right)
+    result = np.full(len(left), np.nan)
+    result[pairs] = rho
+    return result

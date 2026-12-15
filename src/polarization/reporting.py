@@ -1,17 +1,17 @@
 from dataclasses import fields
+from functools import partial
 
 import numpy as np
 import polars as pl
 
-from polarization.estimands import Estimands, estimands, squared_norm
+from polarization.estimands import Estimands
+from polarization.estimators.correction import corrected_draws
 from polarization.estimators.first_stage import FirstStage
 from polarization.estimators.groups import GroupFit
 from polarization.estimators.sampling import KernelFit
 from polarization.estimators.thresholds import ItemFit
 from polarization.estimators.two_stage import TwoStageFit
 from polarization.estimators.walk import HyperparameterPosterior
-
-BATCH = 128
 
 # changes since the base year are differences for these and log ratios otherwise
 ADDITIVE = frozenset(
@@ -29,36 +29,79 @@ ADDITIVE = frozenset(
 _FIXED_BINARY = "fixed_binary_squared_norm"
 _REPORTED = (*(field.name for field in fields(Estimands)), "identifying_squared_norm")
 
+type Upper = tuple[np.ndarray, np.ndarray]
+
+
+def _contract(left: np.ndarray, right: np.ndarray) -> np.ndarray:
+    """Dot the Last Axes, Broadcasting the Rest Without Materializing Products."""
+    return (left[..., None, :] @ right[..., :, None])[..., 0, 0]
+
+
+def _quadratic(
+    variances: np.ndarray,
+    diagonal: np.ndarray,
+    pairs: np.ndarray,
+    upper: Upper,
+) -> np.ndarray:
+    """Sum a Symmetric Matrix's Entries, Each Scaled by Both Items' Variances.
+
+    The matrix is given by its diagonal and its upper-triangle pairs.
+    """
+    products = variances[..., upper[0]] * variances[..., upper[1]]
+    return _contract(variances**2, diagonal) + 2 * _contract(products, pairs)
+
+
+def _kernel_statistics(
+    log_scales: np.ndarray,
+    pairs: np.ndarray,
+    *,
+    upper: Upper,
+    identifying: np.ndarray,
+    median_scales: np.ndarray,
+) -> dict[str, np.ndarray]:
+    """Compute Plug-In Functionals of Log Scales and Signed Pair Correlations."""
+    variances = np.exp(log_scales)
+    squared = pairs**2
+    q = log_scales.shape[-1]
+
+    def norm(variances: np.ndarray) -> np.ndarray:
+        return _quadratic(variances, np.ones(q), squared, upper)
+
+    return {
+        "squared_norm": norm(variances),
+        "trace": variances.sum(axis=-1),
+        "concentration": (q + 2 * squared.sum(axis=-1)) / q**2,
+        "identifying_squared_norm": norm(np.where(identifying, variances, 0)),
+        _FIXED_BINARY: norm(np.where(identifying, variances, median_scales)),
+        "mean_log_variance": log_scales.mean(axis=-1),
+    }
+
 
 def _year_draws(
     log_scales: np.ndarray,
     kernel: KernelFit,
+    coefficients: np.ndarray | None,
     identifying: np.ndarray,
     rng: np.random.Generator,
 ) -> dict[str, np.ndarray]:
-    """Evaluate Functionals on One Year's Scale Draws With Matched Kernel Draws."""
-    median_scales = np.exp(np.median(log_scales, axis=0))
-    parts: dict[str, list[np.ndarray]] = {}
+    """Draw Every Covariance Functional in One Year, Corrected for Bias.
 
-    for start in range(0, len(log_scales), BATCH):
-        chunk = log_scales[start : start + BATCH]
-        kernels = kernel.draw(rng, len(chunk))
-        variances = np.exp(chunk)
-        values = {
-            **vars(estimands(chunk, kernels)),
-            "identifying_squared_norm": squared_norm(
-                np.where(identifying, variances, 0), kernels
-            ),
-            _FIXED_BINARY: squared_norm(
-                np.where(identifying, variances, median_scales), kernels
-            ),
-            "mean_log_variance": chunk.mean(axis=-1),
-        }
-
-        for name, value in values.items():
-            parts.setdefault(name, []).append(value)
-
-    return {name: np.concatenate(value) for name, value in parts.items()}
+    Reinforcement is the residual factor of the corrected norm, trace, and
+    concentration, so the decomposition of the norm stays exact.
+    """
+    statistic = partial(
+        _kernel_statistics,
+        upper=(kernel.left, kernel.right),
+        identifying=identifying,
+        median_scales=np.exp(np.median(log_scales, axis=0)),
+    )
+    draws = corrected_draws(
+        statistic, log_scales, (kernel.estimate,), coefficients, rng
+    )
+    reinforcement = draws["squared_norm"] / (
+        draws["trace"] ** 2 * draws["concentration"]
+    )
+    return draws | {"reinforcement": reinforcement}
 
 
 def estimand_draws(
@@ -70,7 +113,9 @@ def estimand_draws(
 
     Scale paths and kernels are drawn jointly, so draws with the same index
     match across functionals and years. Items without scale observations, such
-    as binary or freed items, count as non-identifying.
+    as binary or freed items, count as non-identifying. Each draw is the
+    functional at the draw's scales, corrected for bias, plus centered
+    multiplier noise from the cluster scores.
     """
     paths = fit.posterior.draw(rng, size)
     stage = fit.first_stage
@@ -87,7 +132,9 @@ def estimand_draws(
         for t, (year, kernel) in enumerate(
             zip(stage.years.tolist(), stage.kernels, strict=True)
         )
-        for name, value in _year_draws(paths[:, t], kernel, identifying, rng).items()
+        for name, value in _year_draws(
+            paths[:, t], kernel, stage.coefficients, identifying, rng
+        ).items()
     ]
     return pl.concat(frames)
 
@@ -129,51 +176,35 @@ def correlation_table(stage: FirstStage) -> pl.DataFrame:
     )
 
 
-def _weighted_sum(variances: np.ndarray, entries: np.ndarray) -> np.ndarray:
-    """Sum Standardized Entries Scaled by Both Items' Variances."""
-    return np.einsum("bj,bjk,bk->b", variances, entries, variances)
-
-
-def _group_year_draws(
+def _group_statistics(
     log_scales: np.ndarray,
-    kernel: KernelFit,
-    group: GroupFit,
-    rng: np.random.Generator,
+    pairs: np.ndarray,
+    shares: np.ndarray,
+    means: np.ndarray,
+    *,
+    upper: Upper,
+    included: np.ndarray,
 ) -> dict[str, np.ndarray]:
-    """Split One Year's Squared Norm Into Within, Between, and Cross Terms.
+    """Split the Plug-In Squared Norm Into Within, Between, and Cross Terms.
 
-    With W = Sigma - B, the squared norm is ||W||^2 + ||B||^2 + 2 tr(WB). Every
-    term is quadratic in noisy estimates, so squares of between entries drop
-    twice their sampling variance, as squared correlations do.
+    With W = Sigma - B, the squared norm is ||W||^2 + ||B||^2 + 2 tr(WB).
     """
-    parts: dict[str, list[np.ndarray]] = {}
-    variance = group.between_variance
-
-    for start in range(0, len(log_scales), BATCH):
-        variances = np.exp(log_scales[start : start + BATCH])
-        pairs = kernel.draw_pairs(rng, len(variances))
-        between = group.draw(rng, len(variances))
-        norm = _weighted_sum(variances, kernel.squared(pairs))
-        shared = _weighted_sum(variances, kernel.matrix(pairs) * between)
-        squared_between = _weighted_sum(variances, between**2 - 2 * variance)
-        cross = shared - squared_between
-        within = norm - 2 * shared + squared_between
-        product = within * squared_between
-        values = {
-            "between_share": squared_between / norm,
-            "within_share": within / norm,
-            "cross_share": 2 * cross / norm,
-            "trace_share": np.einsum("bj,bjj->b", variances, between)
-            / variances.sum(axis=-1),
-            "alignment": np.where(
-                product > 0, cross / np.sqrt(np.abs(product)), np.nan
-            ),
-        }
-
-        for name, value in values.items():
-            parts.setdefault(name, []).append(value)
-
-    return {name: np.concatenate(value) for name, value in parts.items()}
+    variances = np.exp(log_scales)
+    weights = np.where(included, shares, 0)[..., None]
+    diagonal = (weights * means**2).sum(axis=-2)
+    between = (weights * means[..., upper[0]] * means[..., upper[1]]).sum(axis=-2)
+    norm = _quadratic(variances, np.ones(log_scales.shape[-1]), pairs**2, upper)
+    shared = _quadratic(variances, diagonal, pairs * between, upper)
+    squared_between = _quadratic(variances, diagonal**2, between**2, upper)
+    cross = shared - squared_between
+    within = norm - 2 * shared + squared_between
+    return {
+        "between_share": squared_between / norm,
+        "within_share": within / norm,
+        "cross_share": 2 * cross / norm,
+        "trace_share": _contract(variances, diagonal) / variances.sum(axis=-1),
+        "alignment": cross / np.sqrt(within * squared_between),
+    }
 
 
 def group_draws(
@@ -182,7 +213,11 @@ def group_draws(
     rng: np.random.Generator,
     size: int = 4000,
 ) -> pl.DataFrame:
-    """Draw the Between-Within Split of the Squared Norm for Each Cut."""
+    """Draw the Between-Within Split of the Squared Norm for Each Cut.
+
+    The correlations, group shares, and group means come from the same
+    respondents, so one multiplier vector per draw perturbs all three.
+    """
     paths = fit.posterior.draw(rng, size)
     stage = fit.first_stage
     frames = [
@@ -197,10 +232,19 @@ def group_draws(
         )
         for grouping, fits in groups.items()
         for t, (kernel, group) in enumerate(zip(stage.kernels, fits, strict=True))
-        for name, value in _group_year_draws(paths[:, t], kernel, group, rng).items()
+        for name, value in corrected_draws(
+            partial(
+                _group_statistics,
+                upper=(kernel.left, kernel.right),
+                included=group.included,
+            ),
+            paths[:, t],
+            (kernel.estimate, *group.estimates),
+            stage.coefficients,
+            rng,
+        ).items()
     ]
-    # alignment is undefined in draws where a noisy squared norm is negative
-    return pl.concat(frames).with_columns(pl.col("value").fill_nan(None))
+    return pl.concat(frames)
 
 
 def group_means_table(

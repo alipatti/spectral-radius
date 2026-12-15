@@ -10,6 +10,18 @@ abramowitz-saunders-2008-polarization-myth:
     volume: 70
     issue: 2
 
+andrews-gill-schank-upward-2008-limited-mobility:
+  type: article
+  title: "High Wage Workers and Low Wage Firms: Negative Assortative Matching or Limited Mobility Bias?"
+  author: ["Andrews, M. J.", "Gill, L.", "Schank, T.", "Upward, R."]
+  date: 2008
+  page-range: 673-697
+  parent:
+    type: periodical
+    title: "Journal of the Royal Statistical Society: Series A (Statistics in Society)"
+    volume: 171
+    issue: 3
+
 ansolabehere-rodden-snyder-2008-strength-of-issues:
   type: article
   title: "The Strength of Issues: Using Multiple Measures to Gauge Preference Stability, Ideological Constraint, and Issue Voting"
@@ -126,6 +138,13 @@ draca-schwarz-2024-ground-up:
     volume: 134
     issue: 661
 
+efron-tibshirani-1993-bootstrap:
+  type: book
+  title: An Introduction to the Bootstrap
+  author: ["Efron, Bradley", "Tibshirani, Robert J."]
+  date: 1993
+  publisher: Chapman & Hall
+
 evans-2003-update:
   type: article
   title: Have Americans' Attitudes Become More Polarized? An Update
@@ -198,6 +217,42 @@ iyengar-etal-2019-affective-polarization:
     type: periodical
     title: Annual Review of Political Science
     volume: 22
+
+kline-saggio-solvsten-2020-leave-out:
+  type: article
+  title: Leave-Out Estimation of Variance Components
+  author: ["Kline, Patrick", "Saggio, Raffaele", "Sølvsten, Mikkel"]
+  date: 2020
+  page-range: 1859-1898
+  parent:
+    type: periodical
+    title: Econometrica
+    volume: 88
+    issue: 5
+
+kline-santos-2012-score-bootstrap:
+  type: article
+  title: A Score Based Approach to Wild Bootstrap Inference
+  author: ["Kline, Patrick", "Santos, Andres"]
+  date: 2012
+  page-range: 23-41
+  parent:
+    type: periodical
+    title: Journal of Econometric Methods
+    volume: 1
+    issue: 1
+
+kott-2001-delete-a-group:
+  type: article
+  title: The Delete-a-Group Jackknife
+  author: ["Kott, Phillip S."]
+  date: 2001
+  page-range: 521-526
+  parent:
+    type: periodical
+    title: Journal of Official Statistics
+    volume: 17
+    issue: 4
 
 kozlowski-murphy-2021-issue-alignment:
   type: article

@@ -68,9 +68,9 @@ I condition the walk on per-year estimates, for now using only the GSS items ask
   $
     hat(r)_(t j k)^2 - hat(v)_(t j k),
   $
-  where $hat(v)_(t j k)$ is the sampling variance of $hat(r)_(t j k)$ from the same clustered scores.
+  where $hat(v)_(t j k)$ is the sampling variance of $hat(r)_(t j k)$ from the clustered scores.
   Squaring a noisy correlation overstates its square by this variance, which changes with sample size.
-  To first order, the correction equals replacing each square with the product of estimates from two balanced half-samples.
+  The correction is the bootstrap bias correction of the next step applied to $hat(r)^2$, for which it is exact.
 
 + Condition the walk on these estimates through
   $
@@ -85,5 +85,28 @@ I condition the walk on per-year estimates, for now using only the GSS items ask
 + Report posterior quantiles of functionals of $Sigma_t = D_t R_t D_t$, averaging over these draws.
   #footnote[Under the flat priors, the posterior means of the trace and the norm need not exist.]
   The functionals depend on $R_t$ only through $R_t dot.o R_t$, so I evaluate them at $hat(K)_t$ without forming a valid $R_t$.
-  Sampling error in $hat(K)_t$ enters through multiplier draws $e$ of the clustered scores.
-  Each draw has off-diagonal entries $(hat(r) + e)^2 - 2 hat(v)$, so its spread around $hat(K)_t$ matches the error of $hat(K)_t$.
+  The between-within split also needs each year's group shares $hat(p)_g$ and standardized group means $hat(d)_g$, fit by maximum likelihood given the year's cuts.
+  Their influence functions include the noise in the estimated cuts and shares.
+
+  Every reported functional $f$ is a plug-in function of the scales and the first-stage estimates $hat(theta)_t = (hat(r)_t, hat(p)_t, hat(d)_t)$, and noise in $hat(theta)_t$ biases it, as with $hat(r)^2$.
+  Plug-in estimates of variance components share this bias, and leave-out and bias-corrected estimators remove it @andrews-gill-schank-upward-2008-limited-mobility @kline-saggio-solvsten-2020-leave-out.
+  I estimate the bias with a design-based multiplier bootstrap @kline-santos-2012-score-bootstrap.
+  Each bootstrap draw is
+  $
+    theta_t^* = hat(theta)_t + sum_c e_c psi_(t c), quad e_c ~ cal(N)(0, 1),
+  $
+  where $psi_(t c)$ is the total influence of cluster $c$, centered within strata.
+  One multiplier vector moves the correlations, shares, and means together, since they come from the same respondents.
+  At posterior draw $s$ of the scales, the bias estimate is $b = EE^*(f(s, theta_t^*)) - f(s, hat(theta)_t)$ @efron-tibshirani-1993-bootstrap[ch. 10].
+  I average $b$ over the posterior draws, giving one shift per functional and year, and report the draws
+  $
+    f(s, theta_t^*) - 2 b,
+  $
+  which center on the corrected estimate $f(s, hat(theta)_t) - b$ with the bootstrap's spread.
+
+  As a robustness check, a grouped delete-a-group jackknife replaces $b$ @kott-2001-delete-a-group.
+  Each year's primary sampling units, or its respondents in a survey without them, go at random into $K = 15$ groups.
+  Replicate $g$ leaves out group $g$ in every year, scales the rest of each year by $K slash (K - 1)$, and refits the thresholds, correlations, shares, and means, so that the bias estimate is
+  $
+    (K - 1) (1 / K sum_g f(s, hat(theta)_((g))) - f(s, hat(theta)_t)).
+  $

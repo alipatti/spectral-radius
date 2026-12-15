@@ -10,11 +10,12 @@ import numpy as np
 import polars as pl
 from cyclopts import App
 
+from polarization.cache import cached_fit
 from polarization.data.anes import load_anes
 from polarization.data.gss import load_gss
 from polarization.data.survey import Survey
 from polarization.ellipses import Pair, covariance_panels, group_panels, items
-from polarization.estimators.groups import fit_groups
+from polarization.estimators.correction import Correction
 from polarization.figures import between_within, decomposition, growth_intervals, paths
 from polarization.latent import LatentFit
 from polarization.reporting import (
@@ -32,7 +33,7 @@ from polarization.reporting import (
 )
 from polarization.reporting import decomposition as decompose
 from polarization.robustness import invariance_specs, run
-from polarization.specification import BASELINE, Spec, fit, prepare
+from polarization.specification import BASELINE, Spec, prepare
 
 type Source = Literal["gss", "anes"]
 
@@ -63,19 +64,20 @@ app = App(help="Fit the latent covariance model and its robustness checks.")
 
 
 @app.command(name="fit")
-def fit_headline(source: Source = "gss") -> None:
-    """Fit the Headline Spec and Write Posterior Summaries."""
+def fit_headline(source: Source = "gss", correction: Correction = "bootstrap") -> None:
+    """Fit the Headline Spec and Write Posterior Summaries.
+
+    The jackknife correction writes next to the headline, as a robustness check.
+    """
     load, baseline = SOURCES[source]
     rng = np.random.default_rng(1988)
+    spec = replace(baseline, correction=correction)
     survey = load()
-    result = fit(survey, baseline, rng)
+    result, groups = cached_fit(source, survey, spec, rng)
     stage = result.first_stage
-    prepared = prepare(survey, baseline)
-    groups = {
-        grouping: fit_groups(prepared, stage, grouping)
-        for grouping in prepared.groupings
-    }
-    directory = OUTPUT / source
+    directory = OUTPUT / (
+        source if correction == "bootstrap" else f"{source}-{correction}"
+    )
     directory.mkdir(parents=True, exist_ok=True)
     estimand_quantiles(result, rng).write_csv(directory / "estimands.csv")
     estimand_draws(result, rng).write_parquet(directory / "draws.parquet")
@@ -90,6 +92,7 @@ def fit_headline(source: Source = "gss") -> None:
 
     # point estimates for drawing latent covariances, after every draw above so
     # that adding them leaves the other outputs' random numbers unchanged
+    prepared = prepare(survey, spec)
     LatentFit.from_fit(result, prepared, groups, rng).save(directory)
 
 

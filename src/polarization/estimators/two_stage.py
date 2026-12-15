@@ -3,6 +3,7 @@ from dataclasses import dataclass
 import numpy as np
 
 from polarization.data.survey import Survey
+from polarization.estimators.correction import Correction
 from polarization.estimators.first_stage import FirstStage, fit_first_stage
 from polarization.estimators.walk import WalkModel, WalkPosterior, WalkPrior
 
@@ -75,10 +76,11 @@ def fit_two_stage(
     rng: np.random.Generator,
     *,
     hyper_draws: int = 4096,
+    correction: Correction = "bootstrap",
 ) -> TwoStageFit:
     """Fit the Two-Stage Estimator to a Balanced Survey."""
     return fit_walk(
-        fit_first_stage(survey),
+        fit_first_stage(survey, correction=correction),
         rng,
         hyper_draws=hyper_draws,
     )

@@ -14,6 +14,7 @@ from dataclasses import dataclass
 import numpy as np
 
 from polarization.data.survey import Survey
+from polarization.estimators.correction import Correction
 from polarization.estimators.first_stage import fit_first_stage
 from polarization.estimators.two_stage import TwoStageFit, fit_walk
 
@@ -33,6 +34,9 @@ class Spec:
     """Items removed from the survey."""
     free: tuple[str, ...] = ()
     """Items kept with year-specific cuts and no scale observation."""
+    correction: Correction = "bootstrap"
+    """Estimate of first-stage bias: the multiplier bootstrap or, as a
+    robustness check, the grouped jackknife."""
 
 
 BASELINE = Spec()
@@ -51,5 +55,7 @@ def fit(
     hyper_draws: int = 4096,
 ) -> TwoStageFit:
     """Fit Both Stages Under a Spec."""
-    first_stage = fit_first_stage(prepare(survey, spec), free_items=spec.free)
+    first_stage = fit_first_stage(
+        prepare(survey, spec), free_items=spec.free, correction=spec.correction
+    )
     return fit_walk(first_stage, rng, hyper_draws=hyper_draws)

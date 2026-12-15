@@ -62,27 +62,31 @@ def test_changes_use_log_ratios_or_differences() -> None:
 
 
 def test_scale_split_matches_draws(first_stage: FirstStage) -> None:
-    """Match the Identifying Submatrix and Paired Fixed-Binary Variance Calculation."""
+    """Report the Identifying Norm and Fixed-Binary Variance Share of the Draws."""
     fit = fit_walk(first_stage, np.random.default_rng(1), hyper_draws=128)
     size = 100
     report = estimand_quantiles(fit, np.random.default_rng(2), size)
-    rng = np.random.default_rng(2)
-    paths = fit.posterior.draw(rng, size)
+    draws = estimand_draws(fit, np.random.default_rng(2), size)
     assert first_stage.items == ("a", "b", "c")
 
-    for t, year in enumerate(first_stage.years):
-        kernels = first_stage.kernels[t].draw(rng, size)
-        variances = np.exp(paths[:, t])
-        terms = variances[:, :, None] * kernels * variances[:, None, :]
-        identifying = terms[:, :2, :2].sum(axis=(1, 2))
-        fixed = variances.copy()
-        fixed[:, 2] = np.exp(np.median(paths[:, t, 2]))
-        fixed_norm = (fixed[:, :, None] * kernels * fixed[:, None, :]).sum(axis=(1, 2))
-        share = 1 - fixed_norm.var() / terms.sum(axis=(1, 2)).var()
+    for year in first_stage.years:
+        values = {
+            name: draws.filter(year=year, estimand=name)["value"].to_numpy()
+            for name in (
+                "identifying_squared_norm",
+                "squared_norm",
+                "fixed_binary_squared_norm",
+            )
+        }
+        fixed, full = (
+            values[name].var(ddof=1)
+            for name in ("fixed_binary_squared_norm", "squared_norm")
+        )
+        share = 1 - fixed / full
         subset = report.filter(year=year, estimand="identifying_squared_norm")
         np.testing.assert_allclose(
             subset.select("p05", "p50", "p95").row(0),
-            np.quantile(identifying, [0.05, 0.5, 0.95]),
+            np.quantile(values["identifying_squared_norm"], [0.05, 0.5, 0.95]),
         )
         full = report.filter(year=year, estimand="squared_norm")
         assert full["binary_scale_variance_share"].item() == pytest.approx(share)
