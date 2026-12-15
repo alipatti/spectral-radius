@@ -225,7 +225,8 @@ def _influences(
     """
     n_groups, n_items = len(shares), len(fits)
     members = np.eye(n_groups)[index]
-    share_totals = design.cluster_totals((members - shares) / design.weights.sum())
+    share_scores = (members - shares) / design.weights.sum()
+    share_totals = design.cluster_totals(share_scores)
     scores = np.zeros((len(index), n_groups, n_items))
     by_cuts = np.zeros((projection.offsets[-1], n_groups, n_items))
 
@@ -233,7 +234,7 @@ def _influences(
         answers = design.answers[j]
         answered = answers >= 0
         scores[answered, :, j] = fit.cells[index[answered], answers[answered]]
-        scores[:, :, j] += (members - shares) / design.weights.sum() @ fit.shares.T
+        scores[:, :, j] += share_scores @ fit.shares.T
         by_cuts[projection.offsets[j] : projection.offsets[j + 1], :, j] = fit.cuts.T
 
     totals = design.cluster_totals(scores.reshape(len(index), -1))

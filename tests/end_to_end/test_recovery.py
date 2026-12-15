@@ -39,36 +39,42 @@ UNBIASED: dict[str, Band] = {
     "realistic": (-0.45, 0.45),
 }
 BIAS: dict[tuple[str, str, str], Band] = {
-    # base, 120 replications: between share -0.26 (pseudo) and -0.38 (truth),
-    # alignment +0.29 and +0.34, trace share -0.16 and -0.27, within share
-    # +0.15 against the truth, concentration -0.18
-    ("base", "alignment", "pseudo"): (0.1, 0.5),
-    ("base", "alignment", "truth"): (0.15, 0.55),
+    # base, 120 replications under the bootstrap correction: between share
+    # -0.26 (pseudo) and -0.38 (truth), trace share -0.16 and -0.26, within
+    # share +0.15 and +0.21, and cross share -0.12 and -0.17. scoring the draw
+    # mean instead leaves between share at -0.19 and trace share at -0.12. the
+    # bootstrap moved within share up and cross share down by 0.06 to 0.08
+    # against the earlier analytic correction, against both targets and for
+    # the mean too, since it also corrects the covariance of correlations and
+    # group means. it removed the alignment bias (+0.29 and +0.34), and the
+    # 1/n correlation penalty halved the concentration bias (-0.18 to -0.11)
     ("base", "between_share", "pseudo"): (-0.45, -0.1),
     ("base", "between_share", "truth"): (-0.55, -0.2),
-    ("base", "concentration", "truth"): (-0.35, -0.05),
+    ("base", "cross_share", "truth"): (-0.4, 0.05),
     ("base", "trace_share", "pseudo"): (-0.35, 0.0),
     ("base", "trace_share", "truth"): (-0.45, -0.1),
-    ("base", "within_share", "truth"): (-0.05, 0.35),
+    ("base", "within_share", "pseudo"): (-0.05, 0.35),
+    ("base", "within_share", "truth"): (0.0, 0.4),
     # the common scale level dominates these, so their se is 0.08
     ("base", "squared_norm", "truth"): (-0.45, 0.25),
     ("base", "trace", "truth"): (-0.4, 0.25),
-    # high signal: between share -0.32 and -0.51, trace share -0.27 and -0.45,
-    # alignment +0.21 and within share +0.27 against the truth
-    ("high signal", "alignment", "truth"): (-0.1, 0.55),
+    # high signal: between share -0.31 and -0.51, trace share -0.25 and -0.44,
+    # within share +0.22 and +0.31, and cross share -0.18 and -0.21
     ("high signal", "between_share", "pseudo"): (-0.6, -0.05),
     ("high signal", "between_share", "truth"): (-0.8, -0.2),
+    ("high signal", "cross_share", "truth"): (-0.6, 0.2),
     ("high signal", "trace_share", "pseudo"): (-0.55, 0.0),
     ("high signal", "trace_share", "truth"): (-0.75, -0.15),
     ("high signal", "within_share", "truth"): (-0.05, 0.6),
-    # realistic: between share -0.31 and -0.37, alignment +0.32 and +0.34,
-    # trace share -0.22 against the truth, and squared norm and trace -0.31
-    # and -0.33, which a second seed block reproduced
-    ("realistic", "alignment", "pseudo"): (-0.05, 0.7),
-    ("realistic", "alignment", "truth"): (-0.05, 0.7),
+    # realistic: between share -0.33 and -0.39, trace share -0.22 against the
+    # truth, within share +0.23 and cross share -0.19 against the truth, and
+    # squared norm and trace -0.29 and -0.33, which a second seed block
+    # reproduced
     ("realistic", "between_share", "pseudo"): (-0.6, -0.05),
     ("realistic", "between_share", "truth"): (-0.7, -0.1),
+    ("realistic", "cross_share", "truth"): (-0.6, 0.2),
     ("realistic", "trace_share", "truth"): (-0.55, 0.15),
+    ("realistic", "within_share", "truth"): (-0.1, 0.6),
     ("realistic", "squared_norm", "truth"): (-0.75, 0.1),
     ("realistic", "trace", "truth"): (-0.8, 0.1),
 }
@@ -82,9 +88,6 @@ COVERAGE: dict[tuple[str, str, str], Band] = {
     # covary across items, so sums over items get intervals that are too narrow
     ("base", "squared_norm", "truth"): (0.8, 0.89),
     ("base", "trace", "truth"): (0.8, 0.89),
-    # 0.97 to 0.98: alignment intervals are too wide when the between part is large
-    ("high signal", "alignment", "pseudo"): (0.88, 0.995),
-    ("high signal", "alignment", "truth"): (0.88, 0.995),
 }
 
 
