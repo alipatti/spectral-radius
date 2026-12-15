@@ -107,12 +107,12 @@ LOG_PERCENT = pn.scale_y_continuous(
 DECOMPOSITION_HEIGHT = 2.4
 
 
-def _bands(data: pl.DataFrame) -> pn.ggplot:
-    """Draw Each Year's Median and 90% Band in One Color."""
+def _bands(data: pl.DataFrame, zero: bool = True) -> pn.ggplot:
+    """Draw Each Year's Median and 90% Band in One Color, Over a Zero Line."""
     color = ap.plot.palette()[0]
     return (
         pn.ggplot(data, pn.aes("year", "p50"))
-        + pn.geom_hline(yintercept=0, **REFERENCE)
+        + (pn.geom_hline(yintercept=0, **REFERENCE) if zero else [])
         + pn.geom_ribbon(pn.aes(ymin="p05", ymax="p95"), fill=color, alpha=0.3)
         + pn.geom_line(color=color)
         + THEME
@@ -134,6 +134,7 @@ def _small_multiples(
     scale: pn.scale_y_continuous,
     scales: Literal["fixed", "free_y"] = "fixed",
     nrow: int = 1,
+    zero: bool = True,
 ) -> pn.ggplot:
     """Give Each Estimand Its Own Panel, on a Shared Axis Unless `scales` Frees It."""
     names = pl.Enum(labels.values())
@@ -142,7 +143,7 @@ def _small_multiples(
         estimand.replace_strict(labels).cast(names)
     )
     return (
-        _bands(data)
+        _bands(data, zero)
         + pn.facet_wrap("estimand", nrow=nrow, scales=scales)
         + scale
         + pn.theme(figure_size=(6.5, nrow * DECOMPOSITION_HEIGHT))
@@ -170,6 +171,7 @@ def levels(factors: pl.DataFrame, shares: pl.DataFrame) -> pn.ggplot:
         pn.scale_y_continuous(),
         scales="free_y",
         nrow=2,
+        zero=False,
     )
 
 
