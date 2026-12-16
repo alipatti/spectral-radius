@@ -14,6 +14,17 @@ from polarization.data.design import prepare_years
 from polarization.data.survey import Survey
 from polarization.estimators.measurement import MIN_CUTS, pad_to, pair_logp
 
+# a 3 x 3 table leaves 3 degrees of freedom after both items' cuts and the
+# correlation. a binary item against c categories leaves c - 2, and binary
+# items have no scale to identify, so they are left out
+MIN_CATEGORIES = 3
+
+# misfit per degree of freedom, which unlike the statistic does not grow with n
+RMSEA = (
+    (pl.col("statistic") - pl.col("df")).clip(lower_bound=0)
+    / (pl.col("df") * pl.col("n_eff"))
+).sqrt()
+
 
 @jax.jit
 def _probabilities(a: Array, b: Array, rho: Array) -> Array:
@@ -77,12 +88,14 @@ def copula_checks(survey: Survey) -> pl.DataFrame:
     """Test Pair-Year Gaussian Copulas With Unrestricted Margins."""
     rows = []
     for design in prepare_years(survey):
-        for left, right in combinations(np.flatnonzero(design.categories >= 4), 2):
+        for left, right in combinations(
+            np.flatnonzero(design.categories >= MIN_CATEGORIES), 2
+        ):
             x, y = design.answers[[left, right]]
             joint = (x >= 0) & (y >= 0)
             a, i = np.unique(x[joint], return_inverse=True)
             b, j = np.unique(y[joint], return_inverse=True)
-            if min(len(a), len(b)) < 4:
+            if min(len(a), len(b)) < MIN_CATEGORIES:
                 continue
 
             shape = len(a), len(b)
@@ -104,6 +117,7 @@ def copula_checks(survey: Survey) -> pl.DataFrame:
                     design.year,
                     design.items[left],
                     design.items[right],
+                    n_eff,
                     statistic,
                     df,
                     chi2.sf(statistic, df),
@@ -115,9 +129,10 @@ def copula_checks(survey: Survey) -> pl.DataFrame:
             "year": pl.Int64,
             "item_a": pl.String,
             "item_b": pl.String,
+            "n_eff": pl.Float64,
             "statistic": pl.Float64,
             "df": pl.Int64,
             "p_value": pl.Float64,
         },
         orient="row",
-    )
+    ).with_columns(RMSEA.alias("rmsea"))
