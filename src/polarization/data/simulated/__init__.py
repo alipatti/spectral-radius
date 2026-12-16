@@ -26,6 +26,12 @@ from scipy.special import expit, ndtr, ndtri
 from scipy.stats import norm
 
 from polarization.data.groups import GROUPING
+from polarization.data.simulated.camps import (
+    Latent,
+    normal_scores,
+    polychoric_limit,
+    standardized_covariance,
+)
 from polarization.data.survey import Survey
 from polarization.estimands import estimands, group_covariance, split
 from polarization.estimators.groups import fit_item_means
@@ -173,11 +179,56 @@ class Truth:
     party_covariance: FloatArray
     """Covariance of each year's opinions with the standard normal party leaning."""
     party_missing_rate: float
+    camp_loadings: FloatArray
+    """Side of the camps each item takes, +-1 with its party loading."""
+    latent: Latent = field(default_factory=Latent)
+
+    @cached_property
+    def separation(self) -> FloatArray:
+        """Camp Separation by Year."""
+        return self.latent.separations(self.years)
+
+    @cached_property
+    def spread(self) -> FloatArray:
+        """Within-Camp Standard Deviation of Standardized Opinions."""
+        return self.latent.spreads(self.years, self.camp_loadings)
+
+    @cached_property
+    def standardized_covariance(self) -> FloatArray:
+        """Covariance of Opinions Before Scaling by exp(s / 2)."""
+        return np.stack(
+            [
+                standardized_covariance(
+                    self.latent, self.R[t], a, self.spread[t], self.camp_loadings
+                )
+                for t, a in enumerate(self.separation.tolist())
+            ]
+        )
 
     @cached_property
     def sigma(self) -> FloatArray:
         """Latent Opinion Covariance by Year."""
-        return scaled_covariance(self.s, self.R)
+        scale = np.exp(self.s / 2)
+        return scale[..., :, None] * self.standardized_covariance * scale[..., None, :]
+
+    def camps(
+        self,
+        deviation: FloatArray,
+        t: int,
+        rng: np.random.Generator,
+    ) -> FloatArray:
+        """Split Correlated Standard Normal Draws Into the Year's Two Camps.
+
+        A Gaussian latent returns the draws untouched, without using `rng`.
+        """
+        if self.latent.gaussian:
+            return deviation
+
+        spread = self.spread[t]
+        means = self.separation[t] * self.camp_loadings
+        sign = rng.choice([-1.0, 1.0], (len(deviation), 1))
+        v = spread * deviation + sign * means
+        return normal_scores(v, means, spread) if self.latent.normal_margins else v
 
     @cached_property
     def party_slope(self) -> FloatArray:
@@ -256,26 +307,60 @@ class Truth:
         """List Every Reported Estimand's Target Value by Year in Long Form.
 
         Rows with target "truth" hold the population values. Rows with target
-        "pseudo" hold the group estimands at the group estimator's population
-        limit, so their gap from the truth is the estimator's misspecification.
+        "pseudo" hold estimands at a misspecified estimator's population limit,
+        so their gap from the truth is the misspecification: the group
+        estimands under a Gaussian latent, and the covariance estimands of the
+        pairwise Gaussian fit when camps break only the dependence. Group
+        estimands assume a Gaussian latent, so camps leave them out.
         """
-        targets = {
-            "truth": {
-                **vars(estimands(self.s, self.R**2)),
-                **vars(split(self.sigma, self.between)),
-            },
-            **(
-                {"pseudo": vars(split(self.sigma, self.pseudo_between))}
-                if pseudo
-                else {}
-            ),
-        }
+        gaussian = self.latent.gaussian
+        variances = np.diagonal(self.sigma, axis1=-2, axis2=-1)
+        correlation = self.sigma / np.sqrt(
+            variances[..., :, None] * variances[..., None, :]
+        )
+        truth = vars(estimands(np.log(variances), correlation**2))
+        pseudos = {}
+
+        if gaussian:
+            truth |= vars(split(self.sigma, self.between))
+
+        if pseudo and gaussian:
+            pseudos = vars(split(self.sigma, self.pseudo_between))
+
+        if pseudo and self.latent.normal_margins and not gaussian:
+            pseudos = vars(estimands(self.s, self.pseudo_correlation**2))
+
+        targets = {"truth": truth, **({"pseudo": pseudos} if pseudos else {})}
         return pl.concat(
             pl.DataFrame(
                 {"year": self.years, "estimand": name, "target": target, "value": value}
             )
             for target, values in targets.items()
             for name, value in values.items()
+        )
+
+    @cached_property
+    def pseudo_correlation(self) -> FloatArray:
+        """Population Limit of the Pairwise Gaussian Fit Under Normal Margins.
+
+        The fit sees each year's exact cell shares at the true standardized cuts,
+        which normal margins let the first stage recover exactly.
+        """
+        sd = np.exp(self.s / 2)
+        return np.stack(
+            [
+                polychoric_limit(
+                    self.R[t],
+                    a,
+                    self.spread[t],
+                    self.camp_loadings,
+                    [
+                        (self.tau[item] - self.mu[t, j]) / sd[t, j]
+                        for j, item in enumerate(self.items)
+                    ],
+                )
+                for t, a in enumerate(self.separation.tolist())
+            ]
         )
 
     def restricted(self, items: Collection[str]) -> Self:
@@ -290,6 +375,7 @@ class Truth:
             s=self.s[:, index],
             R=self.R[:, index][:, :, index],
             party_covariance=self.party_covariance[:, index],
+            camp_loadings=self.camp_loadings[index],
         )
 
 
@@ -393,7 +479,7 @@ class Design:
             standard = self._stratify(standard, stratum, truth.party_index[t], rng)
 
         standard = shared_effect(standard, psu, self.intracluster_correlation, rng)
-        deviation = standard @ np.linalg.cholesky(truth.R[t]).T
+        deviation = truth.camps(standard @ np.linalg.cholesky(truth.R[t]).T, t, rng)
         return Pool(deviation * np.exp(truth.s[t] / 2), weights, psu, stratum)
 
     def draw_party(
@@ -510,6 +596,7 @@ class SimulationConfig:
     """Multiple correlation of party leaning with opinion in the first and last
     year, linear in calendar time between them."""
     party_missing_rate: float = 0.0
+    latent: Latent = field(default_factory=Latent)
 
     def __post_init__(self) -> None:
         if not self.years or any(b <= a for a, b in pairwise(self.years)):
@@ -555,6 +642,9 @@ def draw_parameters(config: SimulationConfig) -> Truth:
     loadings = rng.normal(0, 0.5, size=(q, min(3, q)))
     # party leaning lines up with the base year's first opinion factor
     party_loading = loadings[:, 0].copy()
+    camp_loadings = np.sign(party_loading)
+    separations = config.latent.separations(config.years)
+    spreads = config.latent.spreads(config.years, camp_loadings)
 
     for t in range(n_years):
         if t:
@@ -562,7 +652,18 @@ def draw_parameters(config: SimulationConfig) -> Truth:
             loadings += rng.normal(0, 0.04 * np.sqrt(h), size=loadings.shape)
             mu[t] = mu[t - 1] + rng.normal(0, 0.07 * np.sqrt(h), size=q)
             delta[t - 1] = rng.normal(config.delta_bar, config.psi / np.sqrt(h))
-            innovation = np.linalg.cholesky(R[t - 1] ** 2) @ rng.standard_normal(q)
+            # scale observations covary through the latent's own correlations,
+            # which camps change
+            previous = standardized_covariance(
+                config.latent,
+                R[t - 1],
+                separations[t - 1],
+                spreads[t - 1],
+                camp_loadings,
+            )
+            sd = np.sqrt(np.diag(previous))
+            kernel = (previous / np.outer(sd, sd)) ** 2
+            innovation = np.linalg.cholesky(kernel) @ rng.standard_normal(q)
             s[t] = s[t - 1] + h * delta[t - 1] + np.sqrt(h) * config.omega * innovation
 
         covariance = loadings @ loadings.T + np.eye(q)
@@ -570,8 +671,17 @@ def draw_parameters(config: SimulationConfig) -> Truth:
         R[t] = covariance / np.outer(scale, scale)
         np.fill_diagonal(R[t], 1.0)
 
-    # c_t = rho_t Sigma_t a / sqrt(a' Sigma_t a), so c_t' Sigma_t^-1 c_t = rho_t^2
-    direction = scaled_covariance(s, R) @ party_loading
+    # c_t = rho_t Sigma_t a / sqrt(a' Sigma_t a), so c_t' Sigma_t^-1 c_t = rho_t^2,
+    # with Sigma_t the latent's own covariance, camps included
+    standardized = np.stack(
+        [
+            standardized_covariance(
+                config.latent, R[t], separations[t], spreads[t], camp_loadings
+            )
+            for t in range(n_years)
+        ]
+    )
+    direction = scaled_covariance(s, standardized) @ party_loading
     first, last = config.party_correlation
     span = config.years[-1] - config.years[0]
     elapsed = np.subtract(config.years, config.years[0]) / (span or 1)
@@ -592,6 +702,8 @@ def draw_parameters(config: SimulationConfig) -> Truth:
         psi=config.psi,
         party_covariance=party_covariance,
         party_missing_rate=config.party_missing_rate,
+        camp_loadings=camp_loadings,
+        latent=config.latent,
     )
 
 

@@ -1,9 +1,15 @@
 import polars as pl
 import pytest
-from recovery import POPULATIONS, SCENARIOS, pooled_scenarios, recovery, summarize
+from recovery import (
+    GAUSSIAN_POPULATIONS,
+    GAUSSIAN_SCENARIOS,
+    pooled_scenarios,
+    recovery,
+    summarize,
+)
 
 
-@pytest.fixture(scope="session", params=list(POPULATIONS))
+@pytest.fixture(scope="session", params=GAUSSIAN_POPULATIONS)
 def population(request: pytest.FixtureRequest) -> str:
     return request.param
 
@@ -23,4 +29,4 @@ def pooled(population_recovery: tuple[pl.DataFrame, pl.DataFrame]) -> pl.DataFra
 @pytest.fixture(scope="session")
 def by_scenario() -> pl.DataFrame:
     """Summarize Recovery Separately for Every Scenario."""
-    return summarize(recovery(SCENARIOS)[0], by="scenario")
+    return summarize(recovery(GAUSSIAN_SCENARIOS)[0], by="scenario")

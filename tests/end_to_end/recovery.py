@@ -26,6 +26,7 @@ from polarization.data.simulated import (
     draw_parameters,
     simulate,
 )
+from polarization.data.simulated.camps import Latent
 from polarization.data.survey import Survey
 from polarization.estimators.correction import Correction
 from polarization.estimators.groups import fit_groups
@@ -64,6 +65,7 @@ class Population:
     items: Mapping[str, int] = field(default_factory=lambda: ITEMS)
     party_correlation: tuple[float, float] = (0.4, 0.8)
     party_missing_rate: float = 0.0
+    latent: Latent = field(default_factory=Latent)
 
     def config(self, seed: int) -> SimulationConfig:
         return SimulationConfig(
@@ -74,13 +76,28 @@ class Population:
             seed=seed,
             party_correlation=self.party_correlation,
             party_missing_rate=self.party_missing_rate,
+            latent=self.latent,
         )
 
 
+# two camps break the gaussian latent three ways: in the dependence alone,
+# with normal margins; in the margins' shape at fixed variance, so the camps
+# add no trace growth; and as sorting that really grows the variance. scored
+# by the median pair-year copula RMSEA over items with three or more
+# categories, the gss sits between 0.025 and 0.037 and rises about 0.007 over
+# thirty years. the copula's 0.65 stays between 0.031 and 0.037. from 0.62 to
+# 0.68 the median rises from 0.024 to 0.040 at fixed variance and from 0.029 to
+# 0.039 under sorting, two to three times the gss's rise per year. the steep
+# paths from 0.5 to 0.75 stress the estimator well past what the gss shows
 POPULATIONS = {
     "base": Population(),
     "high signal": Population(party_correlation=(0.6, 0.9)),
     "realistic": Population(items=ITEMS | PARTIAL_ITEMS, party_missing_rate=0.05),
+    "camp copula": Population(latent=Latent((0.65, 0.65), normal_margins=True)),
+    "thinning middle": Population(latent=Latent((0.62, 0.68))),
+    "sorting camps": Population(latent=Latent((0.62, 0.68), fixed_variance=False)),
+    "steep thinning": Population(latent=Latent((0.5, 0.75))),
+    "steep sorting": Population(latent=Latent((0.5, 0.75), fixed_variance=False)),
 }
 
 
@@ -112,6 +129,11 @@ class Scenario:
 
 INFORMATIVE = Design(selection=1.5)
 
+# a gss-like survey: stratified psus, a short form that skips a third of the
+# items for half the respondents, and annual sizes that vary
+REALISTIC_FIELDING = Fielding(short_form_share=0.5, short_form_skips=4)
+REALISTIC_SIZES = (1600, 2400, 1800, 3000, 2000, 2600) * 2
+
 # the unweighted fit reuses the informative design's first seeds, so the two
 # pair up
 SCENARIOS = {
@@ -127,11 +149,56 @@ SCENARIOS = {
     "realistic": Scenario(
         "realistic",
         STRATIFIED,
-        Fielding(short_form_share=0.5, short_form_skips=4, unfielded=UNFIELDED),
-        respondents_per_year=(1600, 2400, 1800, 3000, 2000, 2600) * 2,
+        replace(REALISTIC_FIELDING, unfielded=UNFIELDED),
+        respondents_per_year=REALISTIC_SIZES,
         first_seed=600,
     ),
+    **{
+        name: Scenario(
+            name,
+            STRATIFIED,
+            REALISTIC_FIELDING,
+            respondents_per_year=REALISTIC_SIZES,
+            first_seed=first_seed,
+        )
+        for name, first_seed in (
+            ("camp copula", 700),
+            ("thinning middle", 800),
+            ("sorting camps", 900),
+            ("steep thinning", 1000),
+            ("steep sorting", 1100),
+        )
+    },
 }
+
+
+def gaussian(scenario: str) -> bool:
+    """Whether a Scenario's Population Has the Model's Gaussian Latent."""
+    return POPULATIONS[SCENARIOS[scenario].population].latent.gaussian
+
+
+GAUSSIAN_POPULATIONS = [
+    name for name, population in POPULATIONS.items() if population.latent.gaussian
+]
+GAUSSIAN_SCENARIOS = [name for name in SCENARIOS if gaussian(name)]
+
+# paper claims are changes since the base year. when the latent is not
+# gaussian the base year's probit normalization is not its variance, so only
+# these changes keep a meaning: ratios for positive estimands, differences for
+# concentration
+RATIOS = ("squared_norm", "trace", "reinforcement")
+DIFFERENCES = ("concentration",)
+
+
+def with_growth(frame: pl.DataFrame, keys: Iterable[str]) -> pl.DataFrame:
+    """Add Each Estimand's Change Since the Base Year as `<estimand>_growth`."""
+    value, estimand = pl.col("value"), pl.col("estimand")
+    base = value.sort_by("year").first().over(*keys, "estimand")
+    growth = frame.filter(estimand.is_in(RATIOS + DIFFERENCES)).with_columns(
+        pl.when(estimand.is_in(RATIOS)).then(value / base).otherwise(value - base),
+        estimand + "_growth",
+    )
+    return pl.concat([frame, growth])
 
 
 def posterior_summary(
@@ -148,7 +215,7 @@ def posterior_summary(
     groups = {"party": fit_groups(survey, fit.first_stage, "party")}
     draws = pl.concat(
         [
-            estimand_draws(fit, rng, DRAWS),
+            with_growth(estimand_draws(fit, rng, DRAWS), ["draw"]),
             group_draws(fit, groups, rng, DRAWS).drop("grouping"),
         ]
     )
@@ -169,7 +236,7 @@ def posterior_summary(
 def targets(population: str, seed: int, items: tuple[str, ...]) -> pl.DataFrame:
     """List True and Pseudo-True Values of Every Estimand for One Seed."""
     truth = draw_parameters(POPULATIONS[population].config(seed))
-    return truth.restricted(items).estimands()
+    return with_growth(truth.restricted(items).estimands(), ["target"])
 
 
 @dataclass(frozen=True)
@@ -216,7 +283,9 @@ def run_replication(
     lower, upper = np.quantile(
         fit.posterior.draw(rng, DRAWS)[:, 1:], [0.05, 0.95], axis=0
     )
-    covered = (lower <= truth.s[1:]) & (truth.s[1:] <= upper)
+    # camps can add variance beyond the walk, so cover the latent's own
+    log_variances = np.log(np.diagonal(truth.sigma, axis1=1, axis2=2))[1:]
+    covered = (lower <= log_variances) & (log_variances <= upper)
     binary = np.array([len(truth.tau[item]) == 1 for item in truth.items])
     hyperparameters = fit.posterior.hyperparameters
     means = hyperparameters.weights @ np.exp(hyperparameters.draws)
@@ -278,6 +347,7 @@ LOG_SCALE = frozenset(
         "trace",
         "concentration",
         "reinforcement",
+        *(f"{name}_growth" for name in RATIOS),
         "between_share",
         "within_share",
         "trace_share",
@@ -291,6 +361,7 @@ STATISTICS = {
     "standardized_bias": pl.when(pl.col("estimand").is_in(LOG_SCALE))
     .then((MEDIAN.log() - TARGET.log()) / pl.col("log_sd"))
     .otherwise((MEDIAN - TARGET) / pl.col("sd")),
+    "bias": MEDIAN - TARGET,
     "relative_bias": MEDIAN / TARGET - 1,
     "coverage": TARGET.is_between("p05", "p95"),
 }
@@ -301,7 +372,8 @@ def summarize(estimands: pl.DataFrame, by: str = "scenario") -> pl.DataFrame:
 
     Errors within a seed move together across years and across scenarios that
     share its truth, so seeds are the independent units. Years whose value
-    normalization fixes are left out.
+    normalization fixes are left out. Filter to the last year first to score
+    the endpoint, where drift accumulates.
     """
     keys = [by, "estimand", "target"]
     statistic = pl.col(*STATISTICS)
@@ -348,7 +420,7 @@ if __name__ == "__main__":
     pl.Config.set_float_precision(3)
     names = sys.argv[1:] or list(SCENARIOS)
     estimands, walk = recovery(names)
-    pooled = [name for name in names if SCENARIOS[name].weighted]
+    pooled = [name for name in names if SCENARIOS[name].weighted and gaussian(name)]
     print(summarize(estimands, "scenario"))
     print(summarize(estimands.filter(pl.col("scenario").is_in(pooled)), "population"))
     print(walk.drop("seed", "population").group_by("scenario").mean())

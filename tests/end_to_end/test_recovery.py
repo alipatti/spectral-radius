@@ -1,6 +1,6 @@
 import polars as pl
 import pytest
-from recovery import SCENARIOS
+from recovery import GAUSSIAN_SCENARIOS, SCENARIOS
 
 from polarization.data.simulated import GROUP_ESTIMANDS
 
@@ -143,7 +143,7 @@ def test_walk_recovery(
     assert low <= per_seed.to_numpy().mean() <= high
 
 
-WEIGHTED_SCENARIOS = [name for name, scenario in SCENARIOS.items() if scenario.weighted]
+WEIGHTED_SCENARIOS = [name for name in GAUSSIAN_SCENARIOS if SCENARIOS[name].weighted]
 
 # a design whose variance estimate is wrong shows up here even when pooling
 # with the other designs hides it
