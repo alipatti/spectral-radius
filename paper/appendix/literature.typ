@@ -30,7 +30,7 @@ $
   "divergence" & = EE(tilde(x)_(t j) mid(|) g) - EE(tilde(x)_(t j) mid(|) h), \
   "constraint" & = (q_cal(J) macron(r)_t) / (1 + (q_cal(J) - 1) macron(r)_t),
 $
-where $macron(r)_t$ is the mean off-diagonal entry of $tilde(R)_t$ over a domain $cal(J)$ of $q_cal(J)$ items (@...). // CLAUDE: add cronb cite
+where $macron(r)_t$ is the mean off-diagonal entry of $tilde(R)_t$ over a domain $cal(J)$ of $q_cal(J)$ items, the standardized alpha of #ali.tcite(<cronbach-1951-coefficient-alpha>).
 On the latent scale, kurtosis depends only on $kappa_(t j)$, constraint increases with the mean correlation in $R_t$ over the domain, and divergence aggregates to $B_(t, j j)$.
 
 Little changes from 1972 to 1994 except abortion.

@@ -94,6 +94,18 @@ cook-stefanski-1994-simex:
     volume: 89
     issue: 428
 
+cronbach-1951-coefficient-alpha:
+  type: article
+  title: Coefficient Alpha and the Internal Structure of Tests
+  author: ["Cronbach, Lee J."]
+  date: 1951
+  page-range: 297-334
+  parent:
+    type: periodical
+    title: Psychometrika
+    volume: 16
+    issue: 3
+
 dellaposta-2020-pluralistic-collapse:
   type: article
   title: "Pluralistic Collapse: The “Oil Spill” Model of Mass Opinion Polarization"
