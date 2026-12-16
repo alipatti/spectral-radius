@@ -409,52 +409,19 @@ def yearly_summary(draws: pl.DataFrame) -> pl.DataFrame:
     )
 
 
+def endpoint_growth(draws: pl.DataFrame) -> pl.DataFrame:
+    """Summarize Each Draw's Decomposed Log Growth From the First Year to the Last."""
+    growth = decomposition(draws)
+    year = pl.col("year")
+    return yearly_summary(growth.filter(year == year.max())).drop("year")
+
+
 def growth_summary(draws: pl.DataFrame) -> pl.DataFrame:
     """Summarize Changes From the First to the Last Year."""
     year = pl.col("year")
     return yearly_summary(
         changes(draws).filter(year == year.max().over(_keys(draws, "year", "draw")))
     )
-
-
-# typst markup for the estimands shown in tables, in display order
-TABLE_LABELS = {
-    "squared_norm": "$norm(Sigma_t)^2$",
-    "trace": "$tr Sigma_t$",
-    "concentration": "$P(R_t)$",
-}
-
-
-def growth_table(growth: pl.DataFrame) -> pl.DataFrame:
-    """Lay Out Growth Intervals by Estimand and Spec Under Display Names."""
-    order = pl.Enum(list(TABLE_LABELS.values()))
-    return (
-        growth.filter(pl.col("estimand").is_in(list(TABLE_LABELS)))
-        .with_columns(pl.col("estimand").replace_strict(TABLE_LABELS).cast(order))
-        .sort("estimand", "spec")
-        .select(
-            pl.col("estimand").cast(pl.String).alias("Estimand"),
-            pl.col("label").cast(pl.String).alias("Spec"),
-            pl.col("p50").alias("Median"),
-            pl.col("p05").alias("5%"),
-            pl.col("p95").alias("95%"),
-        )
-    )
-
-
-def shift_numbers(growth: pl.DataFrame) -> dict[str, dict[str, float]]:
-    """Give the Range of Median Growth Shifts Relative to the Baseline Spec."""
-    median = pl.col("p50")
-    shifts = (
-        growth.filter(pl.col("estimand").is_in(list(TABLE_LABELS)))
-        .with_columns(
-            shift=median / median.sort_by("spec").first().over("estimand") - 1
-        )
-        .filter(pl.col("spec").to_physical() > 0)
-        .group_by("estimand")
-        .agg(min=pl.col("shift").min(), max=pl.col("shift").max())
-    )
-    return {row.pop("estimand"): row for row in shifts.iter_rows(named=True)}
 
 
 def estimand_quantiles(

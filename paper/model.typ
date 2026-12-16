@@ -25,7 +25,7 @@ This multivariate ordered probit makes two assumptions:
 ] <asm:copula>
 
 Within one year, the normal margins are only a normalization, because free thresholds absorb any monotone transformation of a latent opinion.
-The data reject the copula, mostly through matching middle and extreme answers to related questions.
+The data reject the copula, mostly through matching middle and extreme answers to related questions, though the misfit in the dependence is small and changes little over time (@fig:copula).
 Even so, $R_t$ summarizes each pair's association by its best Gaussian fit, and with invariant thresholds this summary is comparable across years.
 
 #ali.assumption(title: [Measurement Invariance])[
