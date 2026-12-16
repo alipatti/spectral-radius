@@ -5,6 +5,7 @@ from pathlib import Path
 import numpy as np
 import pytest
 from polars.testing import assert_frame_equal
+from scipy.stats import norm
 
 from polarization.data.survey import Survey
 from polarization.ellipses import (
@@ -65,6 +66,23 @@ def test_tables_round_trip(latent: LatentFit, tmp_path: Path) -> None:
 
     for table in fields(LatentFit):
         assert_frame_equal(getattr(loaded, table.name), getattr(latent, table.name))
+
+
+@pytest.mark.parametrize("item", ["a", "b", "c"])
+def test_category_positions_average_to_zero(latent: LatentFit, item: str) -> None:
+    """Center Cell Means on the Year's Mean Under the Item's Own Cuts."""
+    cuts = latent.cuts.filter(year=YEAR, item=item).sort("cut")["a"].to_numpy()
+    mass = np.diff(norm.cdf(np.r_[-np.inf, cuts, np.inf]))
+    assert mass @ latent.positions(YEAR, item) == pytest.approx(0, abs=1e-12)
+
+
+def test_cells_follow_item_order(latent: LatentFit) -> None:
+    """Swap Cell Coordinates When the Items Are Swapped."""
+    forward = latent.cells(YEAR, PAIR)
+    backward = latent.cells(YEAR, PAIR[::-1])
+    swapped = backward.select(x="y", y="x", share="share")
+    assert_frame_equal(forward, swapped)
+    assert forward["share"].sum() == pytest.approx(1)
 
 
 def test_estimands_describe_covariance(latent: LatentFit) -> None:
@@ -137,8 +155,12 @@ def test_unpinned_paths_take_unused_colors() -> None:
 
 @pytest.mark.parametrize(
     "layers",
-    [covariance_layers, partial(group_layers, grouping="party")],
-    ids=["covariance", "groups"],
+    [
+        covariance_layers,
+        partial(covariance_layers, cells=True),
+        partial(group_layers, grouping="party"),
+    ],
+    ids=["covariance", "cells", "groups"],
 )
 def test_panels_render(latent: LatentFit, layers: Layout, tmp_path: Path) -> None:
     """Render Each Ellipse Figure From the Tables."""

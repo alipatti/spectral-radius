@@ -1,7 +1,8 @@
 """Save a Fit's Point Estimates of Latent Moments and Rebuild Them for Any Items.
 
 Everything is in base-year units and centered on the year's mean: A group sits
-at its standardized mean scaled by each item's latent standard deviation.
+at its standardized mean, and a response category at the latent mean of its
+cell, each scaled by the item's latent standard deviation.
 Variances are posterior medians from the walk, and correlations, group means,
 and between covariances are first-stage estimates. The between covariances
 are corrected for the noise in the group means, which inflates them.
@@ -15,7 +16,9 @@ from typing import Self
 
 import numpy as np
 import polars as pl
+from scipy.stats import truncnorm
 
+from polarization.data.margins import pairwise_margins
 from polarization.data.survey import Survey
 from polarization.estimands import Estimands, estimands
 from polarization.estimators.groups import GroupFits
@@ -23,6 +26,7 @@ from polarization.estimators.two_stage import TwoStageFit
 from polarization.reporting import (
     between_table,
     correlation_table,
+    cut_table,
     group_means_table,
     variance_draws,
     yearly_summary,
@@ -60,6 +64,9 @@ class LatentFit:
 
     variances: pl.DataFrame
     correlations: pl.DataFrame
+    cuts: pl.DataFrame
+    margins: pl.DataFrame
+    """Each item pair's weighted table of responses by year."""
     group_means: pl.DataFrame
     between: pl.DataFrame
     items: pl.DataFrame
@@ -78,6 +85,8 @@ class LatentFit:
         return cls(
             yearly_summary(variance_draws(fit, rng)),
             correlation_table(stage),
+            cut_table(stage.thresholds),
+            pairwise_margins(survey),
             group_means_table(groups, stage.items),
             between_table(stage, groups, rng),
             survey.items.sort("year")
@@ -120,6 +129,32 @@ class LatentFit:
     def covariance(self, year: int, items: Sequence[str]) -> np.ndarray:
         scales = self.scales(year, items)
         return np.outer(scales, scales) * self.correlation(year, items)
+
+    def positions(self, year: int, item: str) -> np.ndarray:
+        """Latent Mean of Each Response Category's Cell."""
+        cuts = self.cuts.filter(year=year, item=item).sort("cut")["a"].to_numpy()
+        bounds = np.r_[-np.inf, cuts, np.inf]
+
+        # categories that no one chose have empty cells
+        with np.errstate(invalid="ignore"):
+            means = truncnorm.mean(bounds[:-1], bounds[1:])
+
+        return means * self.scales(year, [item])[0]
+
+    def cells(self, year: int, items: tuple[str, str]) -> pl.DataFrame:
+        """Place Each Cell of the Pair's Weighted Table at Its Latent Means."""
+        left, right = sorted(items)
+        columns = {left: "response_a", right: "response_b"}
+        x, y = (
+            pl.col(columns[item]).replace_strict(
+                dict(enumerate(self.positions(year, item).tolist(), start=1))
+            )
+            for item in items
+        )
+        weight = pl.col("weight")
+        return self.margins.filter(year=year, item_a=left, item_b=right).select(
+            x=x, y=y, share=weight / weight.sum()
+        )
 
     def estimands(self, year: int, items: Sequence[str]) -> Estimands:
         """Evaluate the Headline Functionals on the Items' Covariance."""

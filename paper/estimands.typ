@@ -63,6 +63,7 @@ It rises when scales become unequal and rises further when the high-variance ite
     image("/output/figures/gss-endpoint-ellipses.pdf")
     ali.figure-notes[
       One item pair #years("gss-endpoint-ellipses"), as in @fig:factor-ellipses.
+      Bubbles are the weighted shares of each pair of responses, placed at the responses' latent means.
       Items are #items("gss-endpoint-ellipses").
     ]
   },

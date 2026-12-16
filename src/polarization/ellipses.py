@@ -2,8 +2,9 @@
 
 Each panel shows one year and one pair of items in base-year units, centered on
 the year's mean. Contours are one-standard-deviation ellipses
-{x : x' S^-1 x = 1} of a covariance S, and a faint dotted circle marks the base
-year's unit variances. Panels share limits, so sizes compare across panels, and
+{x : x' S^-1 x = 1} of a covariance S, a faint dotted circle marks the base
+year's unit variances, and optional faint bubbles are the pair's response cells
+at their latent means. Panels share limits, so sizes compare across panels, and
 the circle carries the units in place of axis labels.
 """
 
@@ -23,6 +24,9 @@ from polarization.latent import LatentFit
 # a path's name is its legend label and picks its color and linetype. points
 # take the color of the path with their name
 PATH = {"x": pl.Float64, "y": pl.Float64, "path": pl.String}
+CELL = {"x": pl.Float64, "y": pl.Float64, "share": pl.Float64}
+CELLS: dict[str, Any] = {"color": "black", "alpha": 0.12, "stroke": 0}
+MAX_BUBBLE = 9
 
 TOTAL = r"$\Sigma_t$"
 STANDARDIZED = r"$R_t$"
@@ -89,12 +93,14 @@ class Layers:
     """Contours, with schema `PATH`."""
     points: pl.DataFrame = field(default_factory=lambda: pl.DataFrame(schema=PATH))
     """Marked positions, with schema `PATH`."""
+    cells: pl.DataFrame = field(default_factory=lambda: pl.DataFrame(schema=CELL))
+    """Response cells, with schema `CELL`, drawn as bubbles when present."""
     note: str = ""
     """Mathtext line of the panel's values."""
 
     @property
     def extent(self) -> float:
-        frames = (self.references, self.contours, self.points)
+        frames = (self.references, self.contours, self.points, self.cells)
         coordinates = pl.concat(frame.select("x", "y") for frame in frames)
         return coordinates.select(pl.max_horizontal(pl.all().abs().max())).item()
 
@@ -147,8 +153,16 @@ def colors(names: Iterable[str]) -> dict[str, str]:
     return {name: COLORS.get(name) or next(spare) for name in names}
 
 
-def covariance_layers(fit: LatentFit, year: int, pair: Pair) -> Layers:
-    """Draw a Pair's Covariance and Correlation Against the Base Year."""
+def covariance_layers(
+    fit: LatentFit,
+    year: int,
+    pair: Pair,
+    cells: bool = False,
+) -> Layers:
+    """Draw a Pair's Covariance and Correlation Against the Base Year.
+
+    With `cells`, faint bubbles show the pair's responses.
+    """
     return Layers(
         pair,
         references=BASE,
@@ -162,6 +176,7 @@ def covariance_layers(fit: LatentFit, year: int, pair: Pair) -> Layers:
             vars(fit.estimands(year, pair.items)),
             FACTOR_NOTE,
         ),
+        cells=fit.cells(year, pair.items) if cells else pl.DataFrame(schema=CELL),
     )
 
 
@@ -223,6 +238,18 @@ def _labels(panels: Sequence[Layers], order: pl.Enum, limit: float) -> pl.DataFr
     )
 
 
+def _bubbles(cells: pl.DataFrame) -> list[Any]:
+    """Size Cells by Share, on One Scale Across Panels."""
+    return [
+        pn.geom_point(pn.aes(size="share"), data=cells, **CELLS),
+        pn.scale_size_area(
+            max_size=MAX_BUBBLE,
+            limits=(0, cells.select(pl.max("share")).item()),
+            guide=None,
+        ),
+    ]
+
+
 def draw(panels: Sequence[Layers]) -> pn.ggplot:
     """Facet Panels Side by Side on Common Axes.
 
@@ -233,11 +260,13 @@ def draw(panels: Sequence[Layers]) -> pn.ggplot:
     references = _stack((layers.references for layers in panels), order)
     contours = _stack((layers.contours for layers in panels), order)
     points = _stack((layers.points for layers in panels), order)
+    cells = _stack((layers.cells for layers in panels), order)
     limit = MARGIN * max(layers.extent for layers in panels)
     names = pl.concat((references, contours))["path"].unique(maintain_order=True)
     palette = colors(names)
     return (
         pn.ggplot(contours, pn.aes("x", "y"))
+        + (_bubbles(cells) if len(cells) else [])
         + pn.geom_path(
             pn.aes(color="path", linetype="path"),
             data=references,
