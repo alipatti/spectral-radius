@@ -28,6 +28,7 @@ from polarization.reporting import (
     correlation_table,
     cut_table,
     group_means_table,
+    scale_table,
     variance_draws,
     yearly_summary,
 )
@@ -65,6 +66,8 @@ class LatentFit:
     variances: pl.DataFrame
     correlations: pl.DataFrame
     cuts: pl.DataFrame
+    locations: pl.DataFrame
+    """Each ordered item's latent mean and log variance by year, from its cuts."""
     margins: pl.DataFrame
     """Each item pair's weighted table of responses by year."""
     group_means: pl.DataFrame
@@ -86,6 +89,7 @@ class LatentFit:
             yearly_summary(variance_draws(fit, rng)),
             correlation_table(stage),
             cut_table(stage.thresholds),
+            scale_table(stage.thresholds),
             pairwise_margins(survey),
             group_means_table(groups, stage.items),
             between_table(stage, groups, rng),
@@ -112,22 +116,41 @@ class LatentFit:
     def years(self) -> list[int]:
         return self.variances["year"].unique().sort().to_list()
 
-    def log_variances(self, year: int, items: Sequence[str]) -> np.ndarray:
-        """Posterior Median Log Variances Relative to the Base Year."""
-        medians = dict(
-            self.variances.filter(year=year).select("item", "p50").iter_rows()
-        )
-        return np.array([medians[item] for item in items])
+    def log_variances(
+        self,
+        year: int,
+        items: Sequence[str],
+        smoothed: bool = True,
+    ) -> np.ndarray:
+        """Log Variances Relative to the Base Year.
 
-    def scales(self, year: int, items: Sequence[str]) -> np.ndarray:
+        Smoothed ones are the walk's posterior medians. The others are the
+        year's own first-stage estimates, which reproduce its response shares
+        at the fixed cuts but exist only for ordered items.
+        """
+        table, column = (self.variances, "p50") if smoothed else (self.locations, "s")
+        values = dict(table.filter(year=year).select("item", column).iter_rows())
+        return np.array([values[item] for item in items])
+
+    def scales(
+        self,
+        year: int,
+        items: Sequence[str],
+        smoothed: bool = True,
+    ) -> np.ndarray:
         """Latent Standard Deviations Relative to the Base Year."""
-        return np.exp(self.log_variances(year, items) / 2)
+        return np.exp(self.log_variances(year, items, smoothed) / 2)
 
     def correlation(self, year: int, items: Sequence[str]) -> np.ndarray:
         return _symmetric(self.correlations.filter(year=year), "rho", items, 1.0)
 
-    def covariance(self, year: int, items: Sequence[str]) -> np.ndarray:
-        scales = self.scales(year, items)
+    def covariance(
+        self,
+        year: int,
+        items: Sequence[str],
+        smoothed: bool = True,
+    ) -> np.ndarray:
+        scales = self.scales(year, items, smoothed)
         return np.outer(scales, scales) * self.correlation(year, items)
 
     def positions(self, year: int, item: str) -> np.ndarray:
@@ -141,25 +164,46 @@ class LatentFit:
 
         return means * self.scales(year, [item])[0]
 
-    def cells(self, year: int, items: tuple[str, str]) -> pl.DataFrame:
-        """Place Each Cell of the Pair's Weighted Table at Its Latent Means."""
+    def means(self, year: int, items: Sequence[str]) -> np.ndarray:
+        """Latent Means Relative to the Base Year."""
+        means = dict(self.locations.filter(year=year).select("item", "mu").iter_rows())
+        return np.array([means[item] for item in items])
+
+    def thresholds(self, item: str) -> np.ndarray:
+        """Cuts in Base-Year Units, the Same in Every Year."""
+        return (
+            self.cuts.filter(year=self.years[0], item=item).sort("cut")["a"].to_numpy()
+        )
+
+    def table(self, year: int, items: tuple[str, str]) -> pl.DataFrame:
+        """Each Response Pair's Share, With Responses in the Given Item Order."""
         left, right = sorted(items)
         columns = {left: "response_a", right: "response_b"}
-        x, y = (
-            pl.col(columns[item]).replace_strict(
-                dict(enumerate(self.positions(year, item).tolist(), start=1))
-            )
-            for item in items
-        )
+        x, y = (pl.col(columns[item]) for item in items)
         weight = pl.col("weight")
         return self.margins.filter(year=year, item_a=left, item_b=right).select(
             x=x, y=y, share=weight / weight.sum()
         )
 
-    def estimands(self, year: int, items: Sequence[str]) -> Estimands:
+    def cells(self, year: int, items: tuple[str, str]) -> pl.DataFrame:
+        """Place Each Cell of the Pair's Weighted Table at Its Latent Means."""
+        x, y = (
+            pl.col(axis).replace_strict(
+                dict(enumerate(self.positions(year, item).tolist(), start=1))
+            )
+            for axis, item in zip("xy", items, strict=True)
+        )
+        return self.table(year, items).with_columns(x=x, y=y)
+
+    def estimands(
+        self,
+        year: int,
+        items: Sequence[str],
+        smoothed: bool = True,
+    ) -> Estimands:
         """Evaluate the Headline Functionals on the Items' Covariance."""
         return estimands(
-            self.log_variances(year, items),
+            self.log_variances(year, items, smoothed),
             self.correlation(year, items) ** 2,
         )
 

@@ -70,6 +70,19 @@ It rises when scales become unequal and rises further when the high-variance ite
   caption: [One Item Pair in the First and Last Years],
 ) <fig:endpoint-ellipses>
 
+#figure(
+  {
+    image("/output/figures/gss-model-ellipses.pdf")
+    ali.figure-notes[
+      The latent covariance of one item pair #years("gss-model-ellipses"), estimated from each year alone and drawn around that year's latent mean, on axes that are not centered.
+      White lines are the estimated cuts between response categories, which are the same in every year.
+      Each region is shaded by the weighted share giving that pair of responses.
+      Items are #items("gss-model-ellipses").
+    ]
+  },
+  caption: [Latent Distribution and Responses for One Item Pair],
+) <fig:model-ellipses>
+
 == Between Versus Within Groups
 
 For a respondent with opinion $z$ in group $g$, the covariance decomposes as

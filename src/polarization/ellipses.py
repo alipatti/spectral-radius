@@ -25,6 +25,18 @@ from polarization.latent import LatentFit
 # take the color of the path with their name
 PATH = {"x": pl.Float64, "y": pl.Float64, "path": pl.String}
 CELL = {"x": pl.Float64, "y": pl.Float64, "share": pl.Float64}
+TILE = {
+    "xmin": pl.Float64,
+    "xmax": pl.Float64,
+    "ymin": pl.Float64,
+    "ymax": pl.Float64,
+    "share": pl.Float64,
+}
+# cut lines between response categories, on the horizontal ("x") or vertical axis
+CUT = {"axis": pl.String, "value": pl.Float64}
+TILES: dict[str, Any] = {"fill": ap.plot.palette()[1], "color": "none"}
+CUT_LINE: dict[str, Any] = {"color": "white", "size": 0.4}
+MAX_SHADE = 0.8
 CELLS: dict[str, Any] = {"color": "black", "alpha": 0.12, "stroke": 0}
 MAX_BUBBLE = 9
 
@@ -95,6 +107,10 @@ class Layers:
     """Marked positions, with schema `PATH`."""
     cells: pl.DataFrame = field(default_factory=lambda: pl.DataFrame(schema=CELL))
     """Response cells, with schema `CELL`, drawn as bubbles when present."""
+    tiles: pl.DataFrame = field(default_factory=lambda: pl.DataFrame(schema=TILE))
+    """Regions between cuts, with schema `TILE`, shaded by their responses' share."""
+    cuts: pl.DataFrame = field(default_factory=lambda: pl.DataFrame(schema=CUT))
+    """Cuts between response categories, with schema `CUT`."""
     note: str = ""
     """Mathtext line of the panel's values."""
 
@@ -102,7 +118,9 @@ class Layers:
     def extent(self) -> float:
         frames = (self.references, self.contours, self.points, self.cells)
         coordinates = pl.concat(frame.select("x", "y") for frame in frames)
-        return coordinates.select(pl.max_horizontal(pl.all().abs().max())).item()
+        paths = coordinates.select(pl.max_horizontal(pl.all().abs().max())).item()
+        cuts = self.cuts.select(pl.col("value").abs().max()).item()
+        return max(paths, cuts or 0.0)
 
 
 type Layout = Callable[[LatentFit, int, Pair], Layers]
@@ -180,6 +198,45 @@ def covariance_layers(
     )
 
 
+def model_layers(fit: LatentFit, year: int, pair: Pair) -> Layers:
+    """Draw a Pair's Latent Distribution Over Its Observed Responses.
+
+    Axes are base-year units, not centered on the year's mean, so the cuts are
+    the same in every year. Each region between cuts is shaded by the share
+    giving that pair of responses, and the ellipse is the year's covariance
+    around its mean. Both use the year's own first-stage estimates, not the
+    walk's smoothed variances, so the ellipse is the fit to these shares.
+    """
+    thresholds = [fit.thresholds(item) for item in pair.items]
+    bounds = [np.r_[-np.inf, cuts, np.inf] for cuts in thresholds]
+    table = fit.table(year, pair.items)
+    edges = {
+        f"{axis}{end}": pl.col(axis).replace_strict(
+            dict(enumerate(bound[offset:].tolist(), start=1))
+        )
+        for axis, bound in zip("xy", bounds, strict=True)
+        for end, offset in (("min", 0), ("max", 1))
+    }
+    return Layers(
+        pair,
+        # the fixed cuts carry the units, so no base-year circle
+        references=pl.DataFrame(schema=PATH),
+        contours=contour(
+            fit.covariance(year, pair.items, smoothed=False),
+            fit.means(year, pair.items),
+        ),
+        tiles=table.select(**edges, share="share"),
+        cuts=pl.DataFrame(
+            {
+                "axis": [axis for axis, cuts in zip("xy", thresholds) for _ in cuts],
+                "value": np.concatenate(thresholds),
+            },
+            schema=CUT,
+        ),
+        note=note(vars(fit.estimands(year, pair.items, smoothed=False)), FACTOR_NOTE),
+    )
+
+
 def group_layers(
     fit: LatentFit,
     year: int,
@@ -250,6 +307,30 @@ def _bubbles(cells: pl.DataFrame) -> list[Any]:
     ]
 
 
+def _tiles(tiles: pl.DataFrame, cuts: pl.DataFrame, limit: float) -> list[Any]:
+    """Shade Regions by Share Within the Plot Area, Divided by the Cuts."""
+    clipped = tiles.with_columns(pl.col("^[xy]m(in|ax)$").clip(-limit, limit))
+    return [
+        pn.geom_rect(
+            pn.aes(xmin="xmin", xmax="xmax", ymin="ymin", ymax="ymax", alpha="share"),
+            data=clipped,
+            inherit_aes=False,
+            show_legend=False,
+            **TILES,
+        ),
+        pn.scale_alpha_continuous(
+            range=(0, MAX_SHADE),
+            limits=(0, tiles.select(pl.max("share")).item()),
+        ),
+        pn.geom_vline(
+            pn.aes(xintercept="value"), data=cuts.filter(axis="x"), **CUT_LINE
+        ),
+        pn.geom_hline(
+            pn.aes(yintercept="value"), data=cuts.filter(axis="y"), **CUT_LINE
+        ),
+    ]
+
+
 def draw(panels: Sequence[Layers]) -> pn.ggplot:
     """Facet Panels Side by Side on Common Axes.
 
@@ -261,12 +342,15 @@ def draw(panels: Sequence[Layers]) -> pn.ggplot:
     contours = _stack((layers.contours for layers in panels), order)
     points = _stack((layers.points for layers in panels), order)
     cells = _stack((layers.cells for layers in panels), order)
+    tiles = _stack((layers.tiles for layers in panels), order)
+    cuts = _stack((layers.cuts for layers in panels), order)
     limit = MARGIN * max(layers.extent for layers in panels)
     names = pl.concat((references, contours))["path"].unique(maintain_order=True)
     palette = colors(names)
     return (
         pn.ggplot(contours, pn.aes("x", "y"))
         + (_bubbles(cells) if len(cells) else [])
+        + (_tiles(tiles, cuts, limit) if len(tiles) else [])
         + pn.geom_path(
             pn.aes(color="path", linetype="path"),
             data=references,
