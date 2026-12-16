@@ -3,7 +3,7 @@ import numpy as np
 import polars as pl
 import pytest
 from scipy.optimize import approx_fprime
-from scipy.special import log_ndtr
+from scipy.special import expit, log_ndtr, ndtr
 
 from polarization.data.simulated import Truth
 from polarization.estimators.first_stage import FirstStage
@@ -147,3 +147,36 @@ def test_refined_scale_covariance() -> None:
         [0.002002593477926879, 0.004146637972616045],
     ]
     np.testing.assert_allclose(covariance, expected, rtol=1e-10, atol=0)
+
+
+@pytest.mark.parametrize("categories", [3, 5])
+def test_logit_margin(categories: int) -> None:
+    """Recover Logistic Parameters and Map the Fitted Margins to Normal Scores."""
+    tau = np.linspace(-2.5, 1.2, categories - 1)
+    mu = np.array([0.0, 0.6, -0.15])
+    sigma = np.array([1.0, 1.4, 0.8])
+    cumulative = expit((tau - mu[:, None]) / sigma[:, None])
+    counts = 1000 * np.diff(cumulative, axis=1, prepend=0, append=1)
+    fitted = _fit_item(counts, np.arange(3), link="logit")
+    np.testing.assert_allclose(fitted.location, mu, atol=1e-8)
+    np.testing.assert_allclose(fitted.log_scale, 2 * np.log(sigma), atol=1e-8)
+    np.testing.assert_allclose(ndtr(fitted.a), cumulative, atol=1e-8)
+
+
+def test_logit_influence() -> None:
+    """Match Normal Score and Log Variance Derivatives to Logit Refits."""
+    counts = np.array([[15.0, 18.0, 12.0, 10.0], [21.0, 5.0, 14.0, 13.0]])
+    years = np.arange(2)
+    fitted = _fit_item(counts, years, link="logit")
+    cuts, scales = fitted.linearize(
+        [np.eye(4), np.eye(4)], [slice(0, 4), slice(4, 8)], 8
+    )
+    step = np.zeros_like(counts)
+    step[0, 1] = 1e-4
+    plus = _fit_item(counts + step, years, link="logit")
+    minus = _fit_item(counts - step, years, link="logit")
+    gradient = cuts[1].scores[1] @ cuts[1].jacobian
+    np.testing.assert_allclose(gradient, (plus.a[1] - minus.a[1]) / 2e-4, atol=1e-8)
+    assert scales[1][1] == pytest.approx(
+        (plus.log_scale[1] - minus.log_scale[1]) / 2e-4, abs=1e-8
+    )

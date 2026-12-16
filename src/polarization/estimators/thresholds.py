@@ -2,9 +2,11 @@ from collections.abc import Collection
 from dataclasses import dataclass
 
 import numpy as np
+from scipy.special import expit, ndtri
 
 from polarization.data.design import SurveyYear
 from polarization.estimators.measurement import (
+    Link,
     configure_cache,
     empirical_influence,
     fit_item_parameters,
@@ -31,6 +33,10 @@ class ItemFit:
     categories: np.ndarray
     regular: np.ndarray
     a: np.ndarray
+    """Normal scores for the Gaussian copula, regardless of the marginal link."""
+    link: Link
+    tau: np.ndarray
+    """Invariant cuts on the marginal link's scale."""
     location: np.ndarray
     log_scale: np.ndarray
 
@@ -59,13 +65,23 @@ class ItemFit:
         if not len(self.regular):
             return cuts, scales
 
-        tau = self.a[self.regular[0], self.categories[:-1]]
         local, info, jac = item_system(
-            tau,
+            self.tau,
             self.location,
             self.log_scale,
             self.counts[np.ix_(self.regular, self.categories)],
+            self.link,
         )
+
+        if self.link == "logit" and width > 2:
+            # derivative of the normal quantile of the logistic cdf
+            z = self.a[np.ix_(self.regular, self.categories[:-1])]
+            x = (self.tau - self.location[:, None]) * np.exp(
+                -self.log_scale[:, None] / 2
+            )
+            density = np.exp(-(z**2) / 2) / np.sqrt(2 * np.pi)
+            jac *= (expit(x) * expit(-x) / density)[..., None]
+
         scores = np.zeros((n, len(info)))
         for k, t in enumerate(self.regular):
             scores[rows[t]] = adjusted[t][:, self.categories] @ local[k]
@@ -82,12 +98,24 @@ class ItemFit:
         return cuts, scales
 
 
-def _fit_item(counts: np.ndarray, years: np.ndarray, *, free: bool = False) -> ItemFit:
-    """Fit Invariant Cuts, or Free Cuts Without a Scale When `free` Is Set."""
+def _fit_item(
+    counts: np.ndarray,
+    years: np.ndarray,
+    *,
+    free: bool = False,
+    link: Link = "probit",
+) -> ItemFit:
+    """Fit Location and Log Variance With the Selected Marginal Link.
+
+    Keep the Gaussian copula by mapping fitted cumulative probabilities to
+    normal quantiles for pair likelihoods. Free and binary margins already
+    have empirical normal scores. The walk uses log variance ratios, so the
+    logistic distribution's constant variance factor cancels.
+    """
     regular = np.arange(0 if free else len(counts))
     categories = np.arange(counts.shape[1])
     a = inverse_margin(counts)
-    location = log_scale = np.empty(0)
+    tau = location = log_scale = np.empty(0)
 
     while len(regular):
         observed = counts[np.ix_(regular, categories)] > 0
@@ -103,7 +131,14 @@ def _fit_item(counts: np.ndarray, years: np.ndarray, *, free: bool = False) -> I
 
         if keep.all():
             reduced = counts[np.ix_(regular, categories)]
-            fitted, location, log_scale = fit_item_parameters(reduced)
+            fitted, location, log_scale = fit_item_parameters(reduced, link)
+            tau = fitted[0]
+
+            if link == "logit":
+                fitted = np.where(
+                    fitted < 0, ndtri(expit(fitted)), -ndtri(expit(-fitted))
+                )
+
             extended = np.pad(
                 fitted, ((0, 0), (1, 1)), constant_values=(-np.inf, np.inf)
             )
@@ -113,12 +148,24 @@ def _fit_item(counts: np.ndarray, years: np.ndarray, *, free: bool = False) -> I
             break
         regular = regular[keep]
 
-    return ItemFit(years, counts, categories, regular, a, location, log_scale)
+    return ItemFit(
+        years,
+        counts,
+        categories,
+        regular,
+        a,
+        link,
+        tau,
+        location,
+        log_scale,
+    )
 
 
 def fit_thresholds(
     years: tuple[SurveyYear, ...],
     free_items: Collection[str] = (),
+    *,
+    link: Link = "probit",
 ) -> dict[str, ItemFit]:
     """Fit Invariant Margins Using Available Responses in Each Fielded Year.
 
@@ -138,6 +185,7 @@ def fit_thresholds(
             np.stack(list(margins.values())),
             np.array(list(margins)),
             free=item in free_items,
+            link=link,
         )
         for item, margins in sorted(cells.items())
     }

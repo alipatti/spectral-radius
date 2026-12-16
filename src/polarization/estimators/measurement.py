@@ -1,8 +1,9 @@
-"""Ordered-Probit Measurement Functions Shared by Fitting and Inference."""
+"""Ordinal Measurement Functions Shared by Fitting and Inference."""
 
 import os
 from collections.abc import Iterator
 from pathlib import Path
+from typing import Literal
 
 import jax
 import jax.numpy as jnp
@@ -10,7 +11,9 @@ import jax.scipy.special as sp
 import numpy as np
 from jax import Array, lax
 from scipy.optimize import minimize
-from scipy.special import ndtri
+from scipy.special import logit, ndtri
+
+type Link = Literal["probit", "logit"]
 
 __all__ = ["item_logp", "pair_logp"]
 
@@ -80,14 +83,15 @@ def _interval(low: Array, high: Array, width: Array) -> Array:
     )
 
 
-def inverse_margin(counts: np.ndarray) -> np.ndarray:
+def inverse_margin(counts: np.ndarray, link: Link = "probit") -> np.ndarray:
+    quantile = ndtri if link == "probit" else logit
     totals = counts.sum(axis=1, keepdims=True)
     cumulative = counts.cumsum(axis=1)[:, :-1]
     # use the smaller tail to retain exact infinities for empty end categories
     upper = counts[:, ::-1].cumsum(axis=1)[:, -2::-1]
     with np.errstate(invalid="ignore"):
         return np.where(
-            cumulative < upper, ndtri(cumulative / totals), -ndtri(upper / totals)
+            cumulative < upper, quantile(cumulative / totals), -quantile(upper / totals)
         )
 
 
@@ -96,9 +100,11 @@ def location_scale(cuts: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
     return cuts[0].mean() - sigma * cuts.mean(axis=1), 2 * np.log(sigma)
 
 
-def margin_parameters(counts: np.ndarray) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+def margin_parameters(
+    counts: np.ndarray, link: Link = "probit"
+) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
     """Invert the Margins and Align Their Locations and Scales to the Base Year."""
-    cuts = inverse_margin(counts)
+    cuts = inverse_margin(counts, link)
     return cuts, *location_scale(cuts)
 
 
@@ -131,13 +137,30 @@ def empirical_influence(cuts: np.ndarray, counts: np.ndarray) -> np.ndarray:
     return result
 
 
-def item_logp(cuts: Array, mu: Array | float = 0.0, s: Array | float = 0.0) -> Array:
+def item_logp(
+    cuts: Array,
+    mu: Array | float = 0.0,
+    s: Array | float = 0.0,
+    link: Link = "probit",
+) -> Array:
     """Map Invariant Cuts, Location, and Log Variance to Category Log Masses."""
     edges = jnp.r_[-jnp.inf, jnp.asarray(cuts, dtype=jnp.float64), jnp.inf]
     a = standardized_cuts(edges, mu, s)
     width = _finite_width(edges[:-1], edges[1:]) * jnp.exp(
         -jnp.asarray(s, dtype=jnp.float64) / 2
     )
+
+    if link == "logit":
+        # factor F(high) - F(low) into F(high) F(-low) (1 - exp(-width))
+        low, high = a[:-1], a[1:]
+        gap = jnp.where(width > 0, width, jnp.inf)
+        mass = (
+            jax.nn.log_sigmoid(high)
+            + jax.nn.log_sigmoid(-low)
+            + jnp.log(-jnp.expm1(-gap))
+        )
+        return jnp.where(high > low, mass, -jnp.inf)
+
     return _interval(a[:-1], a[1:], width)
 
 
@@ -148,31 +171,46 @@ def unpack(theta: Array, cuts: int) -> tuple[Array, Array, Array]:
     return tau, jnp.r_[0.0, mu], jnp.r_[0.0, s]
 
 
-def _loss(theta: Array, counts: Array, ncuts: int) -> Array:
+def _loss(
+    theta: Array,
+    counts: Array,
+    ncuts: int,
+    link: Link = "probit",
+) -> Array:
     tau, mu, s = unpack(theta, counts.shape[1] - 1)
     tau = jnp.where(jnp.arange(len(tau)) < ncuts, tau, jnp.inf)
-    logp = jax.vmap(item_logp, (None, 0, 0))(tau, mu, s)
+    logp = jax.vmap(lambda m, v: item_logp(tau, m, v, link=link))(mu, s)
     return -jnp.sum(counts * jnp.where(counts > 0, logp, 0))
 
 
-item_objective = jax.jit(jax.value_and_grad(_loss))
+item_objective = jax.jit(jax.value_and_grad(_loss), static_argnames="link")
 
 
-def _local(theta: Array) -> Array:
-    return item_logp(theta[:-2], theta[-2], theta[-1])
+@jax.jit(static_argnames="link")
+def item_derivatives(
+    theta: Array, counts: Array, link: Link = "probit"
+) -> tuple[Array, Array, Array]:
+    def local(point: Array) -> Array:
+        return item_logp(
+            point[:-2],
+            point[-2],
+            point[-1],
+            link=link,
+        )
 
-
-@jax.jit
-def item_derivatives(theta: Array, counts: Array) -> tuple[Array, Array, Array]:
     def loss(point: Array) -> Array:
-        return -jnp.dot(counts, jnp.where(counts > 0, _local(point), 0))
+        return -jnp.dot(counts, jnp.where(counts > 0, local(point), 0))
 
     jac = jax.jacfwd(lambda x: standardized_cuts(x[:-2], x[-2], x[-1]))(theta)
-    return jax.jacfwd(_local)(theta), jax.hessian(loss)(theta), jac
+    return jax.jacfwd(local)(theta), jax.hessian(loss)(theta), jac
 
 
 def item_system(
-    tau: np.ndarray, mu: np.ndarray, s: np.ndarray, counts: np.ndarray
+    tau: np.ndarray,
+    mu: np.ndarray,
+    s: np.ndarray,
+    counts: np.ndarray,
+    link: Link = "probit",
 ) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
     """Assemble Cell Scores, Observed Information, and Cut Jacobians Across Years."""
     years, categories = counts.shape
@@ -188,7 +226,9 @@ def item_system(
         cols = np.r_[:cuts, cuts + 2 * t - 2 : cuts + 2 * t] if t else active
         score, hessian, jac = map(
             np.asarray,
-            item_derivatives(np.r_[padded, mu[t], s[t]], pad_to(margin, (width + 1,))),
+            item_derivatives(
+                np.r_[padded, mu[t], s[t]], pad_to(margin, (width + 1,)), link
+            ),
         )
         scores[t][:, cols] = score[:categories, active]
         jacobian[t][:, cols] = jac[:cuts, active]
@@ -392,13 +432,14 @@ def pair_derivatives(
 
 def fit_item_parameters(
     counts: np.ndarray,
+    link: Link = "probit",
 ) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
     cuts = counts.shape[1] - 1
 
     if cuts == 2 or len(counts) == 1:
-        return margin_parameters(counts)
+        return margin_parameters(counts, link)
 
-    initial, mu, s = margin_parameters(counts + 0.5)
+    initial, mu, s = margin_parameters(counts + 0.5, link)
     tau = initial[0]
     years = len(counts)
     extra = max(0, MIN_CUTS - cuts)
@@ -413,7 +454,7 @@ def fit_item_parameters(
             np.zeros(2 * padding),
         ]
 
-    args = (np.pad(counts / counts.sum(), ((0, padding), (0, extra))), cuts)
+    args = (np.pad(counts / counts.sum(), ((0, padding), (0, extra))), cuts, link)
     result = minimize(
         item_objective,
         pack(tau, mu, s),
@@ -425,7 +466,13 @@ def fit_item_parameters(
 
     tau, mu, s = map(np.asarray, unpack(result.x, cuts + extra))
     tau, mu, s = tau[:cuts], mu[:years].copy(), s[:years].copy()
-    cells, information, _ = item_system(tau, mu, s, counts)
+    cells, information, _ = item_system(
+        tau,
+        mu,
+        s,
+        counts,
+        link,
+    )
     step = np.linalg.solve(information, np.einsum("tc,tcp->p", counts, cells))
     tau = tau + step[:cuts]
     mu[1:] += step[cuts::2]

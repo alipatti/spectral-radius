@@ -9,6 +9,7 @@ from polarization.data.design import Replicates, jackknife_replicates, prepare_y
 from polarization.data.survey import Survey
 from polarization.estimators.correction import Correction
 from polarization.estimators.correlations import pair_correlations
+from polarization.estimators.measurement import Link
 from polarization.estimators.sampling import (
     CutProjection,
     KernelFit,
@@ -48,6 +49,7 @@ def fit_first_stage(
     survey: Survey,
     free_items: Collection[str] = (),
     *,
+    link: Link = "probit",
     correction: Correction = "iterated",
 ) -> FirstStage:
     """Fit Balanced Item and Pair Margins and the Joint Scale Sandwich.
@@ -69,7 +71,7 @@ def fit_first_stage(
     if unknown := sorted(set(free_items).difference(items)):
         raise ValueError(f"Free Items Not in Survey: {unknown}")
 
-    thresholds = fit_thresholds(designs, free_items)
+    thresholds = fit_thresholds(designs, free_items, link=link)
     rows = cluster_rows(designs)
     scales, cuts = sampling_covariance(thresholds, designs, rows)
     projections = tuple(cut_projection(design, cuts, rows) for design in designs)
@@ -83,7 +85,7 @@ def fit_first_stage(
 
         # replicates run one after another, each fitting its years in the pool
         for reweighted in replicates.reweighted(designs) if replicates else ():
-            fits = fit_thresholds(reweighted, free_items)
+            fits = fit_thresholds(reweighted, free_items, link=link)
             refits.append(
                 (
                     fits,

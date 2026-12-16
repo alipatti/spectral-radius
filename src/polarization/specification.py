@@ -16,6 +16,7 @@ import numpy as np
 from polarization.data.survey import Survey
 from polarization.estimators.correction import Correction
 from polarization.estimators.first_stage import fit_first_stage
+from polarization.estimators.measurement import Link
 from polarization.estimators.two_stage import TwoStageFit, fit_walk
 
 
@@ -34,6 +35,8 @@ class Spec:
     """Items removed from the survey."""
     free: tuple[str, ...] = ()
     """Items kept with year-specific cuts and no scale observation."""
+    link: Link = "probit"
+    """Link for the item margins under a Gaussian copula."""
     correction: Correction = "iterated"
     """Estimate of first-stage bias: the iterated multiplier bootstrap or, as a
     robustness check, the grouped jackknife. The one-step bootstrap and no
@@ -57,6 +60,9 @@ def fit(
 ) -> TwoStageFit:
     """Fit Both Stages Under a Spec."""
     first_stage = fit_first_stage(
-        prepare(survey, spec), free_items=spec.free, correction=spec.correction
+        prepare(survey, spec),
+        free_items=spec.free,
+        correction=spec.correction,
+        link=spec.link,
     )
     return fit_walk(first_stage, rng, hyper_draws=hyper_draws)
