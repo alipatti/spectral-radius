@@ -82,7 +82,7 @@ ELLIPSES: dict[str, tuple[Source, Layout, tuple[Pair, ...]]] = {
     "gss-endpoint-ellipses": (
         "gss",
         covariance_layers,
-        tuple(Pair("", ("helpsick", "helppoor"), index) for index in (0, -1)),
+        tuple(Pair("", ("premarsx", "homosex"), index) for index in (0, -1)),
     ),
 }
 
