@@ -1,20 +1,19 @@
 """Check Annual CES Policy Crosswalks Against the Released Surveys."""
 
-from hashlib import file_digest
 from pathlib import Path
 
 import polars as pl
 import pytest
 
-from polarization.data.ces.annual import _ITEMS, _NAMES, FILES, annual, post_weights
-from polarization.data.ces.download import COMMON
+from polarization.data.ces.annual import _ITEMS, ANNUAL, annual
+from polarization.data.ces.download import COMMON, cached_file
 
 
 def test_annual_codes(tmp_path: Path) -> None:
     """Preserve Response Order and Scientific IDs and Null Missing Codes."""
-    paths = {name: tmp_path / name for name in FILES}
+    paths = {name: tmp_path / name for name in ANNUAL.values()}
 
-    for year, name in _NAMES.items():
+    for year, name in ANNUAL.items():
         fields = {f"CC{year % 100}_{code}": ["2", "1"] for code in _ITEMS[year]}
         frame = pl.DataFrame({"caseid": ["1", "2"], **fields})
 
@@ -38,16 +37,13 @@ def test_annual_codes(tmp_path: Path) -> None:
 @pytest.fixture(scope="module")
 def paths() -> dict[str, Path]:
     """Verify Cached Annual Releases Before Parsing."""
-    cached = {name: Path("data/ces") / name for name in (*FILES, COMMON)}
+    cache = Path("data/ces")
+    names = (*ANNUAL.values(), COMMON)
 
-    if not all(path.is_file() for path in cached.values()):
+    if not all((cache / name).is_file() for name in names):
         pytest.skip("Annual CES Releases Are Not Cached")
 
-    for name, (_, digest) in FILES.items():
-        with cached[name].open("rb") as source:
-            assert file_digest(source, "sha256").hexdigest() == digest
-
-    return cached
+    return {name: cached_file(cache, name) for name in names}
 
 
 @pytest.mark.slow
@@ -65,6 +61,8 @@ def test_support_counts(paths: dict[str, Path]) -> None:
         "guns_permits": [22912, 9890, 21217],
         "guns_bgchecks": [0, 22264, 56085],
         "healthcare_aca": [25732, 10891, 21081],
+        "immig_wall": [27455, 0, 0],
+        "immig_build_wall": [0, 12771, 29682],
         "military_oil": [11598, 0, 9641],
         "spending_welfare": [8905, 0, 7419],
     }
@@ -82,7 +80,7 @@ def test_support_counts(paths: dict[str, Path]) -> None:
 @pytest.mark.slow
 @pytest.mark.filterwarnings("ignore:Extension type 'arrow.r.vctrs'")
 def test_common_linkage(paths: dict[str, Path]) -> None:
-    """Match Every Annual Key and Use Post Weights Only for Reinterviews."""
+    """Match Every Annual Key and Check Post-Election Fielding."""
     keys = ["year", "case_id"]
     common = (
         pl.scan_ipc(paths[COMMON])
@@ -94,9 +92,5 @@ def test_common_linkage(paths: dict[str, Path]) -> None:
     matched = data.join(common, on=keys, validate="1:1")
     assert matched.height == data.height == common.height == 144_500
 
-    post = matched.join(post_weights(paths).collect(), on=keys, validate="1:1")
-    assert post.height == 120_000
-    assert post["weight_post"].count() == 50_981 + 49_432
-    assert (post["weight_post"].is_not_null() == (post["tookpost"] == 1)).all()
+    post = matched.filter(pl.col("year").is_in([2022, 2024]))
     assert (post["military_oil"].is_not_null() == (post["tookpost"] == 1)).all()
-    assert (post["weight_post"].drop_nulls() > 0).all()

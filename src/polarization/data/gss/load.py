@@ -62,7 +62,7 @@ def _metadata(parquet: Path) -> pl.DataFrame:
     )
 
 
-def load_gss(cache_dir: Path = Path("data/gss")) -> Survey:
+def load(cache_dir: Path = Path("data/gss")) -> Survey:
     """Load the Cached GSS Cumulative Cross-Section."""
     parquet = cached_columns(cache_dir)
     return recode_gss(pl.read_parquet(parquet), _metadata(parquet))

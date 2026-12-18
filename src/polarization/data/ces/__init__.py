@@ -17,19 +17,14 @@ from pathlib import Path
 import polars as pl
 
 from polarization.data.fielding import fielded_items, recode_responses
-from polarization.data.survey import Survey, recode_groups
+from polarization.data.groups import PID7
+from polarization.data.survey import Survey, design_columns, recode_groups
 
-from .annual import FILES as ANNUAL_FILES
+from .annual import ANNUAL
 from .annual import annual as annual_policy
-from .annual import post_weights
 from .download import COMMON, POLICY, cached_file
 from .items import item_metadata, split_versions
 
-_PARTY = {
-    **dict.fromkeys(range(1, 4), "Democrat"),
-    4: "Independent",
-    **dict.fromkeys(range(5, 8), "Republican"),
-}
 _KEYS = ["year", "case_id"]
 # unmatched keys in the two pinned cumulative releases, checked in both directions
 _COMMON_ONLY = {(2011, 129587960)}
@@ -100,12 +95,10 @@ def _recode(
         "year",
         "respondent_id",
         "weight",
-        stratum=pl.lit(None, pl.String),
-        psu=pl.lit(None, pl.String),
-        form=pl.lit(None, pl.String),
+        **design_columns(),
     )
     responses = recode_responses(sample, metadata)
-    groups = recode_groups(sample, {"party": ("pid7", _PARTY)})
+    groups = recode_groups(sample, {"party": ("pid7", PID7)})
     return Survey(respondents, items, responses, groups)
 
 
@@ -116,21 +109,12 @@ def load(
 ) -> Survey:
     """Load All Ordered Item-Years, Optionally Restricting Selected Waves to Reinterviews."""
     cumulative = split_versions(cumulative_policy(cache_dir))
-    paths = {name: cached_file(cache_dir, name) for name in ANNUAL_FILES}
+    paths = {name: cached_file(cache_dir, name) for name in ANNUAL.values()}
     policy = pl.concat(
         [cumulative, annual_policy(paths)],
         how="diagonal",
     )
     common = pl.scan_ipc(cached_file(cache_dir, COMMON)).filter(pl.col("year") <= 2024)
-
-    if 2024 in post_years:
-        # the cumulative release lacks the 2024 post-election weight
-        supplemental = post_weights(paths).filter(year=2024)
-        common = (
-            common.with_columns(pl.col("year", "case_id").cast(pl.Int64))
-            .join(supplemental, on=_KEYS, how="left", validate="1:1")
-            .with_columns(weight_post=pl.coalesce("weight_post", "weight_post_right"))
-        )
 
     # read haven-labelled variables as their underlying numeric codes
     with warnings.catch_warnings():

@@ -1,3 +1,3 @@
-from .load import load_gss, recode_gss
+from .load import load, recode_gss
 
-__all__ = ["load_gss", "recode_gss"]
+__all__ = ["load", "recode_gss"]

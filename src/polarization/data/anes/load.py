@@ -3,7 +3,8 @@ from pathlib import Path
 import polars as pl
 
 from polarization.data.fielding import fielded_items, ordered_response, recode_responses
-from polarization.data.survey import Survey, recode_groups
+from polarization.data.groups import PID7
+from polarization.data.survey import Survey, design_columns, recode_groups
 
 from .download import CDF, cached_ddi, cached_subset
 from .items import CURATION, FRESH, HISTORICAL, MODERN, item_metadata
@@ -13,16 +14,7 @@ from .items import CURATION, FRESH, HISTORICAL, MODERN, item_metadata
 # V201231x in 2020 and V241227x in 2024. its code 0 pools don't know, refusal, and
 # apolitical answers, and non-leaning respondents who first name another party or no
 # preference fall in code 4, so no ANES respondent is in the Other group.
-CUT_CODES = {
-    "party": (
-        "VCF0301",
-        {
-            **dict.fromkeys(range(1, 4), "Democrat"),
-            4: "Independent",
-            **dict.fromkeys(range(5, 8), "Republican"),
-        },
-    ),
-}
+CUT_CODES = {"party": ("VCF0301", PID7)}
 
 
 def _tag(name: str, value: pl.Expr) -> pl.Expr:
@@ -133,9 +125,7 @@ def recode_anes(
     unavailable = historical.filter(~pl.col("year").is_in(HISTORICAL.keys())).select(
         *keys,
         "weight",
-        stratum=pl.lit(None, pl.String),
-        psu=pl.lit(None, pl.String),
-        form="form",
+        **design_columns(["form"]),
     )
     designs = [
         _historical_design(y, modern[y], historical.filter(year=y))
@@ -159,7 +149,7 @@ def recode_anes(
     return Survey(respondents, items, responses, recode_groups(sample, CUT_CODES))
 
 
-def load_anes(cache_dir: Path = Path("data/anes")) -> Survey:
+def load(cache_dir: Path = Path("data/anes")) -> Survey:
     """Load the ANES Cumulative Cross-Sections Through 2024."""
     return recode_anes(
         cached_subset(cache_dir, CDF),

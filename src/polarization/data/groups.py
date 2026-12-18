@@ -11,6 +11,12 @@ CUTS: dict[str, pl.Enum] = {
     "party": pl.Enum(["Democrat", "Independent", "Republican", "Other"]),
 }
 
+PID7 = {
+    **dict.fromkeys(range(1, 4), "Democrat"),
+    4: "Independent",
+    **dict.fromkeys(range(5, 8), "Republican"),
+}
+
 GROUPING = pl.Enum(list(CUTS))
 
 

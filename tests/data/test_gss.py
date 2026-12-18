@@ -10,7 +10,7 @@ import polars as pl
 import polars_readstat as prs
 import pytest
 
-from polarization.data.gss import load_gss, recode_gss
+from polarization.data.gss import load, recode_gss
 from polarization.data.gss.download import CUT_COLUMNS, EXTRAS, REQUIRED_COLUMNS
 from polarization.data.gss.items import QUESTIONNAIRE, item_metadata
 from polarization.data.survey import Survey
@@ -152,7 +152,7 @@ def test_stale_columns(archive: bytes, tmp_path: Path) -> None:
     pl.DataFrame(schema=stale).write_parquet(
         parquet, metadata={"stata_release": sha256(archive).hexdigest()}
     )
-    survey = load_gss(tmp_path)
+    survey = load(tmp_path)
     assert survey.responses.filter(item="courts").sort("year", "respondent_id")[
         "response"
     ].to_list() == [2, 3, 1]
@@ -165,7 +165,7 @@ def test_raw_extras_stay_in_cache(archive: bytes, tmp_path: Path) -> None:
     pl.DataFrame(
         schema={k: pl.Int32 for k in REQUIRED_COLUMNS if k not in EXTRAS}
     ).write_parquet(parquet, metadata={"stata_release": sha256(archive).hexdigest()})
-    survey = load_gss(tmp_path)
+    survey = load(tmp_path)
     assert set(EXTRAS) <= pl.read_parquet_schema(parquet).keys()
     assert set(EXTRAS).isdisjoint(survey.items["item"])
     assert set(EXTRAS).isdisjoint(survey.respondents.columns)
@@ -186,10 +186,10 @@ def test_retry_corrupt_download(
     monkeypatch.setattr(httpx, "stream", stream)
 
     with pytest.raises(ValueError, match="Checksum"):
-        load_gss(tmp_path)
+        load(tmp_path)
 
     assert not (tmp_path / "GSS_stata.zip").exists()
-    assert load_gss(tmp_path).respondents.height == 3
+    assert load(tmp_path).respondents.height == 3
     assert (tmp_path / "GSS_stata.zip").read_bytes() == archive
 
 

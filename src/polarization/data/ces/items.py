@@ -7,6 +7,8 @@ Exclude undecided answers and shift the 0–100 sliders to 1–101.
 
 import polars as pl
 
+from polarization.data.fielding import ordered_items
+
 _LABELS = {
     "Abortion": {
         "abortion_scale": "Access to abortion, from never to always permitted",
@@ -50,6 +52,7 @@ _LABELS = {
         "immig_reduce": "Halve legal immigration",
         "immig_report": "Withhold funding from police who fail to report undocumented immigrants",
         "immig_services": "Deny public services to undocumented immigrants",
+        "immig_build_wall": "Build a wall between the U.S. and Mexico",
         "immig_wall": "Fund border security including a wall",
     },
     "Military": {
@@ -104,15 +107,10 @@ _CODES = {
 
 def item_metadata() -> pl.DataFrame:
     """List Ordered Questions and Their Substantive Response Codes."""
-    return pl.DataFrame(
-        [
-            (name, label, None, topic, list(_CODES.get(name, (1, 2))))
-            for topic, labels in _LABELS.items()
-            for name, label in labels.items()
-        ],
-        schema=["item", "label", "text", "topic", "codes"],
-        schema_overrides={"text": pl.String},
-        orient="row",
+    return ordered_items(
+        (name, label, topic, _CODES.get(name, (1, 2)))
+        for topic, labels in _LABELS.items()
+        for name, label in labels.items()
     )
 
 

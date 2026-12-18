@@ -2,10 +2,10 @@
 
 import os
 from pathlib import Path
-from tempfile import TemporaryDirectory
 
-import httpx
 import polars as pl
+
+from polarization.data.download import fetch
 
 # data file dois under 10.21338, in round order
 RELEASES = {
@@ -23,7 +23,7 @@ RELEASES = {
 }
 
 
-def _download(client: httpx.Client, path: Path, number: int) -> None:
+def _download(path: Path, number: int) -> None:
     user_id = os.getenv("ESS_USER_ID")
 
     if not user_id:
@@ -32,34 +32,23 @@ def _download(client: httpx.Client, path: Path, number: int) -> None:
     url = f"https://api.ess.sikt.no/v1/data/dataFile/10.21338/{path.stem}"
     params = {"userId": user_id, "fileFormat": "parquet", "recodeMissingValues": ""}
 
-    with TemporaryDirectory(dir=path.parent) as directory:
-        pending = Path(directory) / path.name
-
-        with client.stream("GET", url, params=params) as response:
-            response.raise_for_status()
-
-            with pending.open("wb") as out:
-                for chunk in response.iter_bytes(1024**2):
-                    out.write(chunk)
-
+    def verify(pending: Path) -> None:
         rounds = pl.read_parquet(pending, columns=["essround"])["essround"]
 
         if rounds.unique().to_list() != [number]:
             raise ValueError(f"Unexpected ESS Round in {path.name}")
 
-        pending.replace(path)
+    fetch(url, path, verify, params=params)
 
 
 def cached_rounds(directory: Path) -> dict[int, Path]:
     """Fetch Each Missing Edition Once Across Countries."""
-    directory.mkdir(parents=True, exist_ok=True)
     paths = {
         year: directory / f"{release}.parquet" for year, release in RELEASES.items()
     }
 
-    with httpx.Client(follow_redirects=True, timeout=120) as client:
-        for number, path in enumerate(paths.values(), start=1):
-            if not path.exists():
-                _download(client, path, number)
+    for number, path in enumerate(paths.values(), start=1):
+        if not path.exists():
+            _download(path, number)
 
     return paths

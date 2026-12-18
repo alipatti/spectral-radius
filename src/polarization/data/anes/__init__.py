@@ -1,3 +1,3 @@
-from .load import load_anes, recode_anes
+from .load import load, recode_anes
 
-__all__ = ["load_anes", "recode_anes"]
+__all__ = ["load", "recode_anes"]

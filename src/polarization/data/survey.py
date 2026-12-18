@@ -44,15 +44,29 @@ class Groups(dy.Schema):
     group = dy.String(nullable=True)
 
 
-def recode_groups(raw: pl.DataFrame, cut_codes: CutCodes) -> pl.DataFrame:
-    """Map Each Cut's Raw Codes Onto Shared Group Labels, Null When Unlisted."""
+def design_columns(available: Collection[str] = ()) -> dict[str, pl.Expr]:
+    """Keep Available Design Identifiers and Fill Missing Columns With Nulls."""
+    return {
+        name: pl.col(name).cast(pl.String)
+        if name in available
+        else pl.lit(None, pl.String)
+        for name in ("stratum", "psu", "form")
+    }
+
+
+def recode_groups(
+    raw: pl.DataFrame, cut_codes: CutCodes, *, default: str | None = None
+) -> pl.DataFrame:
+    """Map Each Cut's Raw Codes Onto Shared Group Labels, Preserving Missing Answers."""
     frames = [
         raw.select(
             "year",
             "respondent_id",
             grouping=pl.lit(name, GROUPING),
-            group=pl.col(column).replace_strict(
-                codes, default=None, return_dtype=pl.String
+            group=pl.when(pl.col(column).is_not_null()).then(
+                pl.col(column).replace_strict(
+                    codes, default=default, return_dtype=pl.String
+                )
             ),
         )
         for name, (column, codes) in cut_codes.items()

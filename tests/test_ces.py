@@ -6,8 +6,6 @@ import pytest
 from polarization.data.ces import _recode, cumulative_policy, load
 from polarization.data.ces.download import FILES, POLICY
 from polarization.data.ces.items import split_versions
-from polarization.sources import load_source
-from polarization.specification import prepare
 
 
 @pytest.fixture
@@ -129,7 +127,7 @@ def test_unmatched_respondent(
 
 @pytest.mark.slow
 def test_cached_release() -> None:
-    """Check the Unbalanced Inventory and the Default Balanced Fit Separately."""
+    """Check the Unbalanced Inventory and the Balanced Panel Separately."""
     cache = Path("data/ces")
 
     if not all((cache / name).is_file() for name in FILES):
@@ -138,14 +136,23 @@ def test_cached_release() -> None:
     assert {"spending_cuts_least", "spending_cuts_most"} <= set(
         cumulative_policy().collect_schema()
     )
-    sample = load_source("ces")
-    survey = sample.survey
+    survey = load(post_years=(2018,))
     assert survey.items["year"].unique().sort().to_list() == list(range(2006, 2025))
     assert survey.items.height == 414
-    assert survey.items["item"].n_unique() == 55
+    assert survey.items["item"].n_unique() == 56
+    assert survey.items.filter(n_categories=2)["item"].n_unique() == 41
     assert survey.respondents.filter(year=2018).height == 51_808
     assert survey.items.filter(year=2024, item="enviro_renewable").is_empty()
-    panel = prepare(survey, sample.baseline)
+    panel = survey.balanced(2014, 2024)
+    assert set(panel.items["item"]) == {
+        "abortion_always",
+        "abortion_conditional",
+        "enviro_airwateracts",
+        "enviro_carbon",
+        "guns_assaultban",
+        "guns_permits",
+        "healthcare_aca",
+    }
     assert panel.respondents.height == 454_258
     assert panel.items.height == 7 * 11
     assert panel.items["n_categories"].unique().to_list() == [2]

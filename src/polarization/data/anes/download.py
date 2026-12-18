@@ -1,13 +1,13 @@
 """Download Pinned Data and DDI Metadata Through Berkeley SDA's Public Subset Form."""
 
 import re
-from hashlib import sha256
 from pathlib import Path
-from tempfile import TemporaryDirectory
 from xml.etree import ElementTree
 
 import httpx
 import polars as pl
+
+from polarization.data.download import fetch, sha256
 
 from .items import CURATION, DESIGN, HISTORICAL, MODERN
 
@@ -159,28 +159,25 @@ def _download(study: str, *, ddi: bool = False) -> bytes:
         return content
 
 
-def _cached(cache_dir: Path, study: str, *, ddi: bool = False) -> bytes:
-    path = cache_dir / f"{study}.{'xml' if ddi else 'csv'}"
-    cached = path.is_file()
-    data = path.read_bytes() if cached else _download(study, ddi=ddi)
-
-    if sha256(data).hexdigest() != DIGESTS[path.name]:
+def _verify(path: Path) -> None:
+    if sha256(path) != DIGESTS[path.name]:
         raise ValueError(f"Unexpected ANES Subset Checksum for {path.name}")
 
-    if not cached:
-        cache_dir.mkdir(parents=True, exist_ok=True)
 
-        with TemporaryDirectory(dir=cache_dir) as work:
-            temp = Path(work) / path.name
-            temp.write_bytes(data)
-            temp.replace(path)
+def _cached(cache_dir: Path, study: str, *, ddi: bool = False) -> Path:
+    path = cache_dir / f"{study}.{'xml' if ddi else 'csv'}"
 
-    return data
+    if path.is_file():
+        _verify(path)
+    else:
+        fetch(_download(study, ddi=ddi), path, _verify)
+
+    return path
 
 
 def cached_ddi(cache_dir: Path) -> bytes:
     """Verify the Cumulative Extract's Variable Metadata."""
-    return _cached(cache_dir, CDF, ddi=True)
+    return _cached(cache_dir, CDF, ddi=True).read_bytes()
 
 
 def cached_subset(cache_dir: Path, study: str) -> pl.DataFrame:

@@ -1,12 +1,12 @@
-from hashlib import file_digest
 from pathlib import Path
 from shutil import copyfileobj
 from tempfile import TemporaryDirectory
 from zipfile import ZipFile
 
-import httpx
 import polars as pl
 import polars_readstat as prs
+
+from polarization.data.download import fetch, sha256
 
 from .items import QUESTIONNAIRE
 
@@ -102,6 +102,11 @@ CUT_COLUMNS = ("partyid",)
 REQUIRED_COLUMNS = (*DESIGN, *QUESTIONNAIRE, *EXTRAS, *CUT_COLUMNS)
 
 
+def _verify(path: Path) -> None:
+    if sha256(path) != DIGEST:
+        raise ValueError("Unexpected GSS Release Checksum")
+
+
 def cached_columns(cache_dir: Path) -> Path:
     """Cache the Audited Stata Release and Its Selected Columns."""
     parquet = cache_dir / "gss7224_r3a_opinions.parquet"
@@ -113,26 +118,17 @@ def cached_columns(cache_dir: Path) -> Path:
     ):
         return parquet
 
-    cache_dir.mkdir(parents=True, exist_ok=True)
     archive = cache_dir / "GSS_stata.zip"
+
+    if archive.exists():
+        _verify(archive)
+    else:
+        fetch(URL, archive, _verify)
 
     with TemporaryDirectory(dir=cache_dir) as directory:
         work = Path(directory)
 
-        source = archive if archive.exists() else work / archive.name
-
-        if source != archive:
-            with httpx.stream("GET", URL, follow_redirects=True, timeout=120) as r:
-                r.raise_for_status()
-                with source.open("wb") as out:
-                    for chunk in r.iter_bytes(1024**2):
-                        out.write(chunk)
-
-        with source.open("rb") as release:
-            if file_digest(release, "sha256").hexdigest() != DIGEST:
-                raise ValueError("Unexpected GSS Release Checksum")
-
-        with ZipFile(source) as zipped:
+        with ZipFile(archive) as zipped:
             member = "GSS_stata/gss7224_r3a.dta"
             dta = work / Path(member).name
             with zipped.open(member) as src, dta.open("wb") as dst:
@@ -146,9 +142,6 @@ def cached_columns(cache_dir: Path) -> Path:
             work / parquet.name,
             metadata={"stata_release": DIGEST, "variables": variables.write_json()},
         )
-
-        if source != archive:
-            source.replace(archive)
 
         (work / parquet.name).replace(parquet)
 

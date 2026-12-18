@@ -24,8 +24,8 @@ from pathlib import Path
 
 import polars as pl
 
-from polarization.data.fielding import fielded_items, recode_responses
-from polarization.data.survey import Survey
+from polarization.data.fielding import fielded_items, ordered_items, recode_responses
+from polarization.data.survey import Survey, design_columns
 
 from .download import cached_rounds
 
@@ -80,19 +80,12 @@ def _round(path: Path, country: str, year: int) -> pl.LazyFrame:
     frame = pl.scan_parquet(path)
     schema = frame.collect_schema()
 
-    def design(name: str) -> pl.Expr:
-        return (
-            pl.col(name).cast(pl.String) if name in schema else pl.lit(None, pl.String)
-        )
-
     weight = pl.col("pspwght").cast(pl.Float64)
     return frame.filter(cntry=country).select(
         pl.lit(year, pl.Int64).alias("year"),
         respondent_id=pl.col("idno").cast(pl.Int64),
         weight=weight,
-        stratum=design("stratum"),
-        psu=design("psu"),
-        form=pl.lit(None, pl.String),
+        **design_columns(schema.keys() & {"stratum", "psu"}),
         **{name: pl.col(name).cast(pl.Int64) for name in _ITEMS},
     )
 
@@ -114,15 +107,7 @@ def load(country: str, cache_dir: Path = Path("data/ess")) -> Survey:
     if sample.is_empty():
         raise ValueError(f"No Weighted ESS Respondents for {country}")
 
-    metadata = pl.DataFrame(
-        [
-            (name, label, None, topic, list(codes))
-            for name, (label, topic, codes) in _ITEMS.items()
-        ],
-        schema=["item", "label", "text", "topic", "codes"],
-        schema_overrides={"text": pl.String},
-        orient="row",
-    )
+    metadata = ordered_items((name, *item) for name, item in _ITEMS.items())
     respondents = sample.drop(*_ITEMS)
     responses = recode_responses(sample, metadata)
     return Survey(respondents, fielded_items(raw, metadata), responses)

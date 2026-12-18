@@ -1,6 +1,21 @@
-from collections.abc import Callable
+from collections.abc import Callable, Iterable, Sequence
 
 import polars as pl
+
+
+def ordered_items(
+    items: Iterable[tuple[str, str, str, Sequence[int]]],
+) -> pl.DataFrame:
+    """List Ordered Questions and Their Substantive Response Codes."""
+    return pl.DataFrame(
+        [
+            (name, label, None, topic, list(codes))
+            for name, label, topic, codes in items
+        ],
+        schema=["item", "label", "text", "topic", "codes"],
+        schema_overrides={"text": pl.String},
+        orient="row",
+    )
 
 
 def fielded_items(raw: pl.DataFrame, metadata: pl.DataFrame) -> pl.DataFrame:

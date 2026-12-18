@@ -9,24 +9,10 @@ from pathlib import Path
 
 import polars as pl
 
-_NAMES = {
+ANNUAL = {
     2022: "CCES22_Common_OUTPUT_vv_topost.csv",
     2023: "CCES23_Common_OUTPUT.tab",
     2024: "CCES24_Common_OUTPUT_vv_topost_final.csv",
-}
-FILES: dict[str, tuple[int, str]] = {
-    _NAMES[2022]: (
-        10140882,
-        "dcdaeba631e0bdf50f3d7dcf4dcde7cc980e4281ff5dab87efcaa7353ca089bc",
-    ),
-    _NAMES[2023]: (
-        10164312,
-        "2960f7e89954139797d4903448a5742c8f06cbd364490c17a469432534a9a0a8",
-    ),
-    _NAMES[2024]: (
-        12050325,
-        "8a5e9fbc982961ad910bad9aed8d521fa0a85e85cded43fb308cce0ab22ba5d9",
-    ),
 }
 
 _POST = {
@@ -48,7 +34,7 @@ _SHARED = {
     "321c": "guns_bgchecks",
     "323a": "immig_legalize",
     "323b": "immig_border",
-    "323c": "immig_wall",
+    "323c": "immig_build_wall",
     "324a": "abortion_always",
     "324b": "abortion_conditional",
     "324c": "abortion_prohibition",
@@ -87,7 +73,7 @@ _ITEMS = {
 
 
 def _scan(paths: dict[str, Path], year: int) -> pl.LazyFrame:
-    path = paths[_NAMES[year]]
+    path = paths[ANNUAL[year]]
 
     if year == 2023:
         # literal quotes in free text can swallow rows. ids use scientific notation.
@@ -119,11 +105,3 @@ def annual(paths: dict[str, Path]) -> pl.LazyFrame:
         frames.append(frame)
 
     return pl.concat(frames, how="diagonal")
-
-
-def post_weights(paths: dict[str, Path]) -> pl.LazyFrame:
-    """Read Annual Adult Post-Election Weights, Absent From Common in 2024."""
-    return pl.concat(
-        _scan(paths, year).select("year", "case_id", weight_post="commonpostweight")
-        for year in (2022, 2024)
-    )
