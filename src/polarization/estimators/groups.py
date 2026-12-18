@@ -48,7 +48,7 @@ MIN_RESPONDENTS = 50
 
 
 class SeparatedGroupError(ValueError):
-    """A Group Answers an Item in One Category, Leaving Its Mean Unbounded."""
+    """An Included Group Answers an Item in One Category, So Its Mean Is Unbounded."""
 
 
 @dataclass(frozen=True)
@@ -197,11 +197,12 @@ def _fit_means(
     design: SurveyYear,
     thresholds: dict[str, ItemFit],
     index: np.ndarray,
-    n_groups: int,
+    included: np.ndarray,
     start: np.ndarray | None = None,
 ) -> tuple[np.ndarray, list[ItemMeans]]:
     """Fit Shares and Every Item's Means at the Design's Weights."""
     weights = design.weights
+    n_groups = len(included)
     shares = np.bincount(index, weights, n_groups) / weights.sum()
     fits = []
 
@@ -211,9 +212,9 @@ def _fit_means(
         counts = np.zeros((n_groups, design.categories[j]))
         np.add.at(counts, (index[answered], answers[answered]), weights[answered])
 
-        if ((counts > 0).sum(axis=1) == 1).any():
+        if ((counts[included] > 0).sum(axis=1) == 1).any():
             raise SeparatedGroupError(
-                f"A Group Answers {item!r} in One Category in {design.year}"
+                f"An Included Group Answers {item!r} in One Category in {design.year}"
             )
 
         fit = thresholds[item]
@@ -271,14 +272,15 @@ def fit_year_groups(
     order = [*CUTS[grouping].categories, MISSING]
     groups = tuple(g for g in order if g in set(labels))
     index = np.array([groups.index(g) for g in labels])
-    shares, fits = _fit_means(design, stage.thresholds, index, len(groups))
+    kept = np.array([g in included for g in groups])
+    shares, fits = _fit_means(design, stage.thresholds, index, kept)
     means = np.column_stack([fit.means for fit in fits])
     t = int(np.flatnonzero(stage.years == design.year)[0])
     share_influences, influences = _influences(
         design, stage.projections[t], index, shares, fits
     )
     replicates = [
-        _fit_means(design.reweighted(factors), thresholds, index, len(groups), means)
+        _fit_means(design.reweighted(factors), thresholds, index, kept, means)
         for factors, thresholds in zip(
             stage.replicates.factors[t] if stage.replicates else (),
             stage.replicate_thresholds,
@@ -290,7 +292,7 @@ def fit_year_groups(
         groups,
         shares,
         np.bincount(index, minlength=len(groups)),
-        np.array([g in included for g in groups]),
+        kept,
         means,
         influences,
         share_influences,

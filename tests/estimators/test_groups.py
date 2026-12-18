@@ -83,7 +83,7 @@ def test_group_influences_match_cluster_perturbations(
         factors = np.where(design.clusters == cluster, scale, 1.0)
         perturbed = (design.reweighted(factors), *designs[1:])
         shares, fits = _fit_means(
-            perturbed[0], fit_thresholds(perturbed), index, len(fit.groups)
+            perturbed[0], fit_thresholds(perturbed), index, fit.included
         )
         return np.r_[shares, np.column_stack([f.means for f in fits]).ravel()]
 
