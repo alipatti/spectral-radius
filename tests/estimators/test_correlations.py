@@ -1,3 +1,5 @@
+from itertools import pairwise
+
 import numpy as np
 import pytest
 from scipy.integrate import quad
@@ -6,7 +8,11 @@ from scipy.special import ndtr
 from scipy.stats import multivariate_normal
 
 from polarization.data.simulated import Truth
-from polarization.estimators.correlations import _fit_batch, pair_influences
+from polarization.estimators.correlations import (
+    _fit_batch,
+    _newton_step,
+    pair_influences,
+)
 from polarization.estimators.first_stage import FirstStage
 from polarization.estimators.measurement import pair_derivatives, pair_likelihood
 
@@ -220,3 +226,60 @@ def test_underflow_cell_influence() -> None:
     influence = pair_influences(np.array([0.995]), cut, -cut, counts)
     # conditional-normal integration scaled by the finite corner density
     assert influence[0][0, 1, 0] == pytest.approx(-0.00250077810528, rel=1e-7)
+
+
+@pytest.mark.parametrize("rho", [0.99, -0.999999, 1 - 1e-10])
+def test_large_cells_skip_conditional_integration(rho: float) -> None:
+    """Keep Differenced Corner Masses Accurate at Extreme Correlations."""
+    a, b = np.array([0.0, 0.31]), np.array([-0.4, 0.0, 0.3])
+    sd = np.sqrt((1 - rho) * (1 + rho))
+
+    def cdf(x: float, y: float) -> float:
+        # split at the conditional transition, which is narrow at these correlations
+        center = y / rho
+        edges = [-12.0, *(center + k * sd for k in (-10, -3, 0, 3, 10)), x]
+        edges = [-12.0, *sorted(e for e in edges if -12 < e < x), x]
+        return sum(
+            quad(
+                lambda t: (
+                    np.exp(-t * t / 2)
+                    / np.sqrt(2 * np.pi)
+                    * ndtr(
+                        ((y - t) + (1 - rho) * t) / sd
+                        if rho > 0
+                        else (y - rho * t) / sd
+                    )
+                ),
+                low,
+                high,
+                epsabs=1e-16,
+            )[0]
+            for low, high in pairwise(edges)
+        )
+
+    x, y = np.r_[-12.0, a, 12.0], np.r_[-12.0, b, 12.0]
+    joint = np.array([[cdf(u, v) for v in y] for u in x])
+    expected = np.diff(np.diff(joint, axis=0), axis=1)
+    large = expected > 1e-6
+    actual = np.exp(_log_masses(rho, a, b))
+    np.testing.assert_allclose(actual[large], expected[large], rtol=0, atol=1e-13)
+
+
+def test_mode_solves_score_equation() -> None:
+    """Leave No Newton Step at Interior and Near-Boundary Modes."""
+    counts = np.array([[[310.0, 95.0], [120.0, 160.0]], [[217.0, 1.0], [0.0, 216.0]]])
+    a, b = np.array([[-0.2], [0.01]]), np.array([[-0.4], [0.0]])
+    rho = _fit_batch(counts, a, b)
+    assert np.abs(_newton_step(rho, a, b, counts) / (1 - rho * rho)).max() < 1e-10
+
+
+def test_empty_batch() -> None:
+    """Return Empty Fits and Influences When No Pair Is Occupied."""
+    counts, cuts = np.empty((0, 2, 2)), np.empty((0, 1))
+    rho = _fit_batch(counts, cuts, cuts)
+    assert rho.shape == (0,)
+    assert [v.shape for v in pair_influences(rho, cuts, cuts, counts)] == [
+        (0, 2, 2),
+        (0, 1),
+        (0, 1),
+    ]

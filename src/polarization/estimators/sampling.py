@@ -5,7 +5,7 @@ import numpy as np
 
 from polarization.data.design import SurveyYear, jackknife_bias
 from polarization.estimators.correction import Correction, Estimate, variance
-from polarization.estimators.correlations import fitted_pairs
+from polarization.estimators.correlations import fitted_pairs, pair_correlations
 from polarization.estimators.thresholds import CutInfluence, ItemFit
 from polarization.estimators.walk import ScaleObservations
 
@@ -25,6 +25,11 @@ class CutProjection:
     shared: np.ndarray
     offsets: np.ndarray
     """Column offsets of each item's cuts."""
+
+    @property
+    def n_rows(self) -> int:
+        """Count Sampling Influences From This Year and All Other Years."""
+        return len(self.own) + len(self.shared)
 
     def rows(self, totals: np.ndarray, sensitivity: np.ndarray) -> np.ndarray:
         """Add Cut Noise to an Estimate's Own Cluster Totals.
@@ -123,6 +128,12 @@ def fit_year_kernel(
     """Estimate and Linearize the Annual Upper Triangle."""
     items = cluster.items
     first, second = np.triu_indices(len(items), 1)
+
+    if not projection.n_rows:
+        rho = pair_correlations(cluster, fits)
+        empty = np.empty((0, len(rho)))
+        return KernelFit(first, second, rho, empty, len(items), empty, None)
+
     pairs, estimates, cell, da, db = fitted_pairs(cluster, fits, first, second)
     rho = np.full(len(first), np.nan)
     rho[pairs] = estimates
@@ -133,7 +144,7 @@ def fit_year_kernel(
     sensitivity = padded[np.arange(da.shape[1]) < widths[:, None]]
 
     # bound the respondent-by-pair score matrix
-    totals = np.zeros((len(cluster.strata), len(first)))
+    totals = np.zeros((cluster.n_clusters, len(first)))
     for start in range(0, len(pairs), 128):
         chunk = slice(start, start + 128)
         index = pairs[chunk]
@@ -155,7 +166,7 @@ def fit_year_kernel(
 
 
 def cluster_rows(years: tuple[SurveyYear, ...]) -> dict[int, slice]:
-    ends = np.r_[0, np.cumsum([len(year.strata) for year in years])]
+    ends = np.r_[0, np.cumsum([year.n_clusters for year in years])]
     return {year.year: slice(ends[i], ends[i + 1]) for i, year in enumerate(years)}
 
 
@@ -171,7 +182,7 @@ def sampling_covariance(
                 :, design.offsets[k] : design.offsets[k + 1]
             ]
 
-    n = sum(len(year.strata) for year in years)
+    n = sum(year.n_clusters for year in years)
     year_index = {year.year: t for t, year in enumerate(years)}
     observations = []
     cuts = {}

@@ -23,3 +23,4 @@
 #include "paper/appendix/literature.typ"
 #include "paper/appendix/data-sources.typ"
 #include "paper/appendix/robustness.typ"
+#include "paper/appendix/other-surveys.typ"

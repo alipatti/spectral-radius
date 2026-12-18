@@ -1,3 +1,5 @@
+from collections.abc import Callable
+
 import polars as pl
 
 
@@ -21,4 +23,33 @@ def fielded_items(raw: pl.DataFrame, metadata: pl.DataFrame) -> pl.DataFrame:
         "label",
         "text",
         "topic",
+    )
+
+
+def ordered_response(name: str, codes: list[int]) -> pl.Expr:
+    """Number Substantive Answers in Codebook Order Starting at One."""
+    return pl.col(name).replace_strict(
+        codes,
+        range(1, len(codes) + 1),
+        default=None,
+        return_dtype=pl.Int64,
+    )
+
+
+def recode_responses(
+    sample: pl.DataFrame,
+    metadata: pl.DataFrame,
+    recode: Callable[[str, list[int]], pl.Expr] = ordered_response,
+) -> pl.DataFrame:
+    """Stack the Selected Respondents' Valid Answers to Available Questions."""
+    keys = ["year", "respondent_id"]
+    codes = metadata.filter(pl.col("item").is_in(sample.columns)).select(
+        "item", "codes"
+    )
+    return (
+        sample.lazy()
+        .select(*keys, *(recode(name, levels) for name, levels in codes.iter_rows()))
+        .unpivot(index=keys, variable_name="item", value_name="response")
+        .drop_nulls("response")
+        .collect()
     )

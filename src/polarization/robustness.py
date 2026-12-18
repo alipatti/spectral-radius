@@ -47,7 +47,9 @@ def run(
 
 def invariance_specs(survey: Survey, baseline: Spec) -> list[Spec]:
     """Free or Drop Items That Reject Threshold Invariance, at Widening Levels."""
-    checks = invariance_checks(prepare(survey, baseline))
+    panel = prepare(survey, baseline)
+    checks = invariance_checks(panel)
+    n_items = panel.items["item"].n_unique()
 
     def items(alpha: float, bonferroni: bool) -> tuple[str, ...]:
         return tuple(rejected(checks, alpha, bonferroni=bonferroni)["item"].sort())
@@ -74,7 +76,9 @@ def invariance_specs(survey: Survey, baseline: Spec) -> list[Spec]:
     unique = {(baseline.free, baseline.drop): baseline}
 
     for spec in specs:
-        unique.setdefault((spec.free, spec.drop), spec)
+        # a correlation needs two items
+        if n_items - len(spec.drop) >= 2:
+            unique.setdefault((spec.free, spec.drop), spec)
 
     return list(unique.values())[1:]
 
@@ -127,7 +131,7 @@ def scale_specs(survey: Survey, baseline: Spec) -> list[Spec]:
             ]
         )
 
-    if binary:
+    if binary and (three or more):
         specs.append(
             replace(
                 baseline,

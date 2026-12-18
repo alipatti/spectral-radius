@@ -280,6 +280,7 @@ def run_replication(
     ).with_columns(**{key: pl.lit(value) for key, value in keys.items()})
 
     rng = np.random.default_rng(2000 + seed)
+    assert fit.posterior is not None
     lower, upper = np.quantile(
         fit.posterior.draw(rng, DRAWS)[:, 1:], [0.05, 0.95], axis=0
     )

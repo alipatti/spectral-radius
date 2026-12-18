@@ -15,7 +15,6 @@ import numpy as np
 import polars as pl
 import pytest
 
-from polarization.__main__ import SOURCES, Source
 from polarization.cache import cached_fit
 from polarization.data.anes.download import DIGESTS
 from polarization.data.survey import Survey
@@ -23,11 +22,12 @@ from polarization.estimators.correction import Correction
 from polarization.estimators.groups import fit_groups
 from polarization.estimators.two_stage import TwoStageFit
 from polarization.reporting import estimand_draws, group_draws
+from polarization.sources import Source, load_source
 from polarization.specification import prepare
 
 pytestmark = pytest.mark.slow
 
-CACHED = {
+CACHED: dict[Source, list[Path]] = {
     "gss": [Path("data/gss/gss7224_r3a_opinions.parquet")],
     "anes": [Path("data/anes") / name for name in DIGESTS],
 }
@@ -58,9 +58,10 @@ NULL_BAND = (-0.35, 0.35)
 @cache
 def summaries(source: Source, correction: Correction) -> pl.DataFrame:
     """Fit One Source Under One Correction and Summarize Each Estimand-Year."""
-    load, spec = SOURCES[source]
+    sample = load_source(source)
+    survey, spec = sample.survey, sample.baseline
     rng = np.random.default_rng(1988)
-    fit, groups = cached_fit(source, load(), replace(spec, correction=correction), rng)
+    fit, groups = cached_fit(source, survey, replace(spec, correction=correction), rng)
     draws = pl.concat(
         [
             estimand_draws(fit, rng, DRAWS).with_columns(grouping=pl.lit("all")),
@@ -113,8 +114,8 @@ def agreement_table(source: Source) -> pl.DataFrame:
 @cache
 def headline(source: Source) -> tuple[TwoStageFit, Survey]:
     """Fit the Default Correction and Prepare the Survey Its Groups Use."""
-    load, spec = SOURCES[source]
-    survey = load()
+    sample = load_source(source)
+    survey, spec = sample.survey, sample.baseline
     fit, _ = cached_fit(source, survey, spec, np.random.default_rng(1988))
     return fit, prepare(survey, spec)
 
@@ -150,7 +151,7 @@ def null(source: Source) -> tuple[float, np.ndarray, float]:
     return between_share(source, None)[0], shuffled[:, 0], shuffled[:, 1].mean()
 
 
-@pytest.fixture(params=list(SOURCES))
+@pytest.fixture(params=list(CACHED))
 def source(request: pytest.FixtureRequest) -> Source:
     if not all(path.is_file() for path in CACHED[request.param]):
         pytest.skip(f"{request.param.upper()} Is Not Cached")
@@ -182,7 +183,7 @@ if __name__ == "__main__":
     pl.Config.set_tbl_rows(-1)
     pl.Config.set_float_precision(3)
 
-    for name in SOURCES:
+    for name in CACHED:
         real, shuffled, sd = null(name)
         p_value = (1 + (shuffled >= real).sum()) / (1 + SHUFFLES)
         print(name, agreement_table(name), sep="\n")

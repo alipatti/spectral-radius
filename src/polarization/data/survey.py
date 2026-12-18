@@ -1,5 +1,5 @@
 from collections.abc import Collection, Mapping
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from typing import Self
 
 import dataframely as dy
@@ -70,6 +70,9 @@ class Survey:
     responses: pl.DataFrame
     groups: pl.DataFrame = field(default_factory=Groups.create_empty)
 
+    census: bool = field(default=False, kw_only=True)
+    """Treat respondents as the entire population, with no sampling variation."""
+
     def __post_init__(self) -> None:
         """Check Table Schemas and Cross-Table Constraints."""
         Respondents.validate(self.respondents)
@@ -113,7 +116,7 @@ class Survey:
         self._validate_groups()
 
     def _validate_groups(self) -> None:
-        """Check Group Labels and That Each Cut Covers Its Years' Respondents."""
+        """Check Group Labels and That Each Cut Covers All Respondents."""
         people = ["year", "respondent_id"]
         assigned = self.groups.filter(pl.col("group").is_not_null())
 
@@ -128,6 +131,9 @@ class Survey:
         covered = self.groups.group_by("year", "grouping").len()
         sizes = self.respondents.group_by("year").len("respondents")
 
+        if covered.height != sizes.height * self.groups["grouping"].n_unique():
+            raise ValueError("Cut Misses Entire Respondent Year")
+
         if (
             covered.join(sizes, on="year", validate="m:1")
             .filter(pl.col("len") != pl.col("respondents"))
@@ -135,9 +141,14 @@ class Survey:
         ):
             raise ValueError("Cut Misses Respondents in a Year")
 
-    def balanced(self, start_year: int, end_year: int | None = None) -> Self:
+    def balanced(
+        self, start_year: int | None = None, end_year: int | None = None
+    ) -> Self:
         """Keep Items Fielded in Every Survey Year in the Inclusive Window."""
-        window = pl.col("year") >= start_year
+        window = pl.lit(True)
+
+        if start_year is not None:
+            window &= pl.col("year") >= start_year
 
         if end_year is not None:
             window &= pl.col("year") <= end_year
@@ -152,16 +163,21 @@ class Survey:
             how="semi",
             validate="m:m",
         )
-        return type(self)(respondents, items, responses, self.groups.filter(window))
+        return replace(
+            self,
+            respondents=respondents,
+            items=items,
+            responses=responses,
+            groups=self.groups.filter(window),
+        )
 
     def without(self, items: Collection[str]) -> Self:
         """Drop Items From Every Year."""
         kept = ~pl.col("item").is_in(list(items))
-        return type(self)(
-            self.respondents,
-            self.items.filter(kept),
-            self.responses.filter(kept),
-            self.groups,
+        return replace(
+            self,
+            items=self.items.filter(kept),
+            responses=self.responses.filter(kept),
         )
 
     @property

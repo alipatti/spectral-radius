@@ -228,6 +228,10 @@ def _influences(
     shaped (rows, G q) in the means' row-major order.
     """
     n_groups, n_items = len(shares), len(fits)
+
+    if not projection.n_rows:
+        return np.empty((0, n_groups)), np.empty((0, n_groups * n_items))
+
     members = np.eye(n_groups)[index]
     share_scores = (members - shares) / design.weights.sum()
     share_totals = design.cluster_totals(share_scores)

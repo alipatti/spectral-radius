@@ -68,6 +68,11 @@ def _bands(data: pl.DataFrame) -> pn.ggplot:
     )
 
 
+def concentration(summary: pl.DataFrame) -> pn.ggplot:
+    """Plot the Mean Squared Latent Correlation, Including the Diagonal."""
+    return _bands(summary) + pn.theme(figure_size=(6.5, FIGURE_HEIGHT))
+
+
 def total(summary: pl.DataFrame) -> pn.ggplot:
     """Plot Log Growth in the Squared Norm."""
     return (
@@ -107,6 +112,27 @@ def decomposition(factors: pl.DataFrame, terms: pl.DataFrame) -> pn.ggplot:
         LOG_PERCENT,
         nrow=2,
         height=DECOMPOSITION_HEIGHT,
+    )
+
+
+def survey_factors(summaries: dict[str, pl.DataFrame]) -> pn.ggplot:
+    """Repeat the Top Row of the Norm Decomposition for Each Survey."""
+    data = (
+        pl.concat(
+            summary.with_columns(pl.col("year").cast(pl.Int64), survey=pl.lit(name))
+            for name, summary in summaries.items()
+        )
+        .filter(pl.col("estimand").is_in(list(FACTORS)))
+        .with_columns(
+            pl.col("survey").cast(pl.Enum(list(summaries))),
+            pl.col("estimand").replace_strict(FACTORS).cast(pl.Enum(FACTORS.values())),
+        )
+    )
+    return (
+        _bands(data.drop_nulls("p50"))
+        + pn.facet_grid(rows="survey", cols="estimand", drop=False)
+        + LOG_PERCENT
+        + pn.theme(figure_size=(6.5, 1.15 * len(summaries)))
     )
 
 

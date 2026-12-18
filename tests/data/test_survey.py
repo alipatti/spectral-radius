@@ -117,3 +117,9 @@ def test_balanced_keeps_window_groups(survey: Survey) -> None:
     panel = survey.balanced(1991)
     assert sorted(panel.groups["year"].unique()) == [1992, 1994]
     assert panel.without(["a"]).groups.equals(panel.groups)
+
+
+def test_cut_covers_years(survey: Survey) -> None:
+    """Reject a Cut That Skips an Entire Survey Year."""
+    with pytest.raises(ValueError, match="Misses Entire"):
+        replace(survey, groups=survey.groups.filter(pl.col("year") != 1992))

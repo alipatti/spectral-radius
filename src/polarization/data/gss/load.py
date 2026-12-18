@@ -3,7 +3,7 @@ from pathlib import Path
 
 import polars as pl
 
-from polarization.data.fielding import fielded_items
+from polarization.data.fielding import fielded_items, recode_responses
 from polarization.data.survey import Survey, recode_groups
 
 from .download import cached_columns
@@ -25,8 +25,6 @@ CUT_CODES = {
 
 def recode_gss(raw: pl.DataFrame, metadata: pl.DataFrame) -> Survey:
     """Recode Raw GSS Columns Using the 1972–2024 Questionnaire."""
-    codes = dict(metadata.select("item", "codes").iter_rows())
-    names = [name for name in codes if name in raw.columns]
     weights = [
         pl.when(pl.col(name).is_not_null().all().over("year")).then(pl.col(name))
         for name in ("wtssps", "wtssall", "wtssnr")
@@ -51,30 +49,10 @@ def recode_gss(raw: pl.DataFrame, metadata: pl.DataFrame) -> Survey:
         form=form,
     )
     items = fielded_items(raw, metadata)
-    responses = (
-        raw.lazy()
-        .select(
-            pl.col("year").cast(pl.Int64),
-            pl.col("id").cast(pl.Int64).alias("respondent_id"),
-            *(
-                pl.col(name).replace_strict(
-                    codes[name],
-                    range(1, len(codes[name]) + 1),
-                    default=None,
-                    return_dtype=pl.Int64,
-                )
-                for name in names
-            ),
-        )
-        .unpivot(
-            index=["year", "respondent_id"], variable_name="item", value_name="response"
-        )
-        .drop_nulls("response")
-        .collect()
-    )
     people = raw.with_columns(
         pl.col("year").cast(pl.Int64), respondent_id=pl.col("id").cast(pl.Int64)
     )
+    responses = recode_responses(people, metadata)
     return Survey(respondents, items, responses, recode_groups(people, CUT_CODES))
 
 

@@ -13,6 +13,7 @@ from polarization.figures import (
     decomposition,
     robustness,
     shares,
+    survey_factors,
     total,
 )
 
@@ -38,6 +39,21 @@ def test_summary_figures_render(figure: pn.ggplot, tmp_path: Path) -> None:
     """Render Each Figure of Yearly Summaries."""
     figure.save(tmp_path / "figure.png", dpi=30, verbose=False)
     assert (tmp_path / "figure.png").stat().st_size
+
+
+def test_survey_factors() -> None:
+    """Keep the Two Unidentified Panels in a Binary Survey's Row."""
+    full = _summary(FACTORS)
+    binary = full.with_columns(
+        pl.col("year").cast(pl.Int32),
+        pl.when(pl.col("estimand") == "concentration").then(
+            pl.col("p05", "p50", "p95")
+        ),
+    )
+    axes = survey_factors({"GSS": full, "CES": binary}).draw().axes
+    assert len(axes) == 6
+    assert not any(ax.texts for ax in axes)
+    assert [i for i, ax in enumerate(axes) if not ax.lines] == [3, 5]
 
 
 def test_copula_misfit_renders(tmp_path: Path) -> None:

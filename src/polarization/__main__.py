@@ -1,5 +1,4 @@
 import json
-from collections.abc import Callable
 from dataclasses import replace
 from functools import partial
 from pathlib import Path
@@ -11,9 +10,8 @@ import polars as pl
 from cyclopts import App, Parameter
 
 from polarization.cache import cached_fit
-from polarization.data.anes import load_anes
-from polarization.data.gss import load_gss
-from polarization.data.survey import Survey
+from polarization.data.voteview import Chamber, history
+from polarization.data.voteview import load as load_votes
 from polarization.diagnostics.copula import copula_checks
 from polarization.ellipses import (
     Layout,
@@ -25,16 +23,20 @@ from polarization.ellipses import (
     panels,
 )
 from polarization.estimators.correction import Correction
+from polarization.estimators.first_stage import MissingPairsError, fit_first_stage
 from polarization.figures import (
+    concentration,
     copula_misfit,
     decomposition,
     shares,
+    survey_factors,
     total,
 )
 from polarization.figures import robustness as robustness_figure
 from polarization.latent import LatentFit
-from polarization.reporting import decomposition as decompose
 from polarization.reporting import (
+    correlation_table,
+    cut_table,
     endpoint_growth,
     estimand_draws,
     estimand_quantiles,
@@ -45,6 +47,7 @@ from polarization.reporting import (
     scale_table,
     yearly_summary,
 )
+from polarization.reporting import decomposition as decompose
 from polarization.robustness import (
     correction_specs,
     invariance_specs,
@@ -52,17 +55,12 @@ from polarization.robustness import (
     run,
     scale_specs,
 )
-from polarization.specification import BASELINE, Spec, prepare
+from polarization.sources import Source, load_source
+from polarization.specification import prepare
 
-type Source = Literal["gss", "anes"]
 type Check = Literal["invariance", "correction", "scale", "link"]
 
 OUTPUT = Path("output")
-SOURCES: dict[Source, tuple[Callable[[], Survey], Spec]] = {
-    "gss": (load_gss, BASELINE),
-    "anes": (load_anes, replace(BASELINE, start=2004, end=None)),
-}
-
 # item pairs whose latest-year covariance shows one factor or term most clearly,
 # picked by screening every pair on the same estimates, so each overstates its
 # feature a little
@@ -103,36 +101,111 @@ DECOMPOSITION_GROUPING = "party"
 app = App(help="Fit the latent covariance model and its robustness checks.")
 
 
+@app.command
+def rollcall_history() -> None:
+    """Cache all Voteview rolls and estimate concentration by chamber and Congress."""
+    directory = OUTPUT / "voteview"
+    directory.mkdir(parents=True, exist_ok=True)
+    rows = []
+    for chamber, congress, survey in history():
+        try:
+            (value,) = fit_first_stage(survey).concentration
+        except MissingPairsError:
+            value = None
+
+        print(chamber, congress, survey.items.height, value)
+        rows.append(
+            {
+                "chamber": chamber,
+                "congress": congress,
+                "year": survey.items["year"][0],
+                "rolls": survey.items.height,
+                "concentration": value,
+            }
+        )
+    pl.DataFrame(rows).sort("chamber", "year").write_parquet(
+        directory / "history.parquet"
+    )
+
+
+@app.command
+def rollcalls(
+    chamber: Chamber,
+    congress: int,
+    rolls: Annotated[tuple[int, ...], Parameter(consume_multiple=True)],
+) -> None:
+    """Fit Selected Roll Calls for One Chamber and Congress."""
+    survey = load_votes(chamber, congress, roll_numbers=rolls)
+
+    if survey.items.height < 2:
+        raise ValueError("Select at Least Two Contested Votes")
+
+    stage = fit_first_stage(survey)
+    selection = "-".join(map(str, sorted(set(rolls))))
+    directory = OUTPUT / "voteview" / f"{chamber}-{congress}" / selection
+    directory.mkdir(parents=True, exist_ok=True)
+    survey.items.write_parquet(directory / "items.parquet")
+    correlation_table(stage).write_parquet(directory / "correlations.parquet")
+    cut_table(stage.thresholds).write_parquet(directory / "cuts.parquet")
+    pl.DataFrame(
+        {
+            "year": stage.years,
+            "estimand": "concentration",
+            "value": stage.concentration,
+        }
+    ).write_csv(directory / "estimands.csv")
+
+
 @app.command(name="fit")
-def fit_headline(source: Source = "gss", correction: Correction = "iterated") -> None:
-    """Fit the Headline Spec and Write Posterior Summaries.
+def fit_headline(
+    source: Source = "gss",
+    correction: Correction = "iterated",
+    *,
+    country: str | None = None,
+) -> None:
+    """Fit One Survey, Specifying --country for ESS.
 
     Other corrections write next to the headline, as robustness checks.
     """
-    load, baseline = SOURCES[source]
+    sample = load_source(source, country)
+    name, survey, baseline = sample.name, sample.survey, sample.baseline
     rng = np.random.default_rng(1988)
     spec = replace(baseline, correction=correction)
-    survey = load()
-    result, groups = cached_fit(source, survey, spec, rng)
-    stage = result.first_stage
-    directory = OUTPUT / (
-        source if correction == "iterated" else f"{source}-{correction}"
-    )
+    directory = OUTPUT / (name if correction == "iterated" else f"{name}-{correction}")
     directory.mkdir(parents=True, exist_ok=True)
+    prepared = prepare(survey, spec)
+
+    result, groups = cached_fit(name, survey, spec, rng)
+    stage = result.first_stage
+    metadata = {
+        "source": name,
+        "years": stage.years.tolist(),
+        "correction": correction,
+        "census": prepared.census,
+        "scale_model": result.posterior is not None,
+        "groupings": prepared.groupings,
+        "design": prepared.respondents.group_by("year")
+        .agg(
+            clustered=pl.col("psu").is_not_null().any(),
+            stratified=pl.col("stratum").is_not_null().any(),
+        )
+        .sort("year")
+        .to_dicts(),
+    }
+    (directory / "fit.json").write_text(json.dumps(metadata, indent=2))
     estimand_quantiles(result, rng).write_csv(directory / "estimands.csv")
     estimand_draws(result, rng).write_parquet(directory / "draws.parquet")
     scale_table(stage.thresholds).write_csv(directory / "scales.csv")
     kernel_diagnostics(result).write_csv(directory / "kernels.csv")
-    hyperparameter_summary(result.posterior.hyperparameters).write_csv(
-        directory / "hyperparameters.csv"
-    )
+    hyperparameter_summary(
+        result.posterior.hyperparameters if result.posterior else None
+    ).write_csv(directory / "hyperparameters.csv")
 
     if groups:
         group_draws(result, groups, rng).write_parquet(directory / "groups.parquet")
 
     # point estimates for drawing latent covariances, on their own stream so the
     # draws above don't depend on them
-    prepared = prepare(survey, spec)
     LatentFit.from_fit(result, prepared, groups, rng.spawn(1)[0]).save(directory)
 
 
@@ -145,6 +218,8 @@ def robustness(
         "scale",
         "link",
     ),
+    *,
+    country: str | None = None,
 ) -> None:
     """Fit Each Check's Alternatives to the Headline Spec and Save the Draws.
 
@@ -153,8 +228,8 @@ def robustness(
     The scale check varies scale identification and binary imputation.
     The link check fits logit margins with a Gaussian copula.
     """
-    load, baseline = SOURCES[source]
-    survey = load()
+    sample = load_source(source, country)
+    name, survey, baseline = sample.name, sample.survey, sample.baseline
     specs = {
         "invariance": lambda: invariance_specs(survey, baseline),
         "correction": lambda: correction_specs(baseline),
@@ -165,42 +240,100 @@ def robustness(
     directory.mkdir(parents=True, exist_ok=True)
 
     for check in checks:
-        draws = run(survey, specs[check]())
-        draws.write_parquet(directory / f"{source}-{check}.parquet")
+        alternatives = specs[check]()
+        path = directory / f"{name}-{check}.parquet"
+
+        if alternatives:
+            run(survey, alternatives).write_parquet(path)
+        else:
+            # an earlier run's draws no longer describe this check
+            path.unlink(missing_ok=True)
 
 
 @app.command
-def diagnostics(source: Source = "gss") -> None:
+def diagnostics(source: Source = "gss", *, country: str | None = None) -> None:
     """Test the Gaussian Copula on Every Pair-Year and Save the Statistics."""
-    load, baseline = SOURCES[source]
+    sample = load_source(source, country)
+    name, survey, baseline = sample.name, sample.survey, sample.baseline
     directory = OUTPUT / "diagnostics"
     directory.mkdir(parents=True, exist_ok=True)
-    checks = copula_checks(prepare(load(), baseline))
-    checks.write_parquet(directory / f"{source}-copula.parquet")
+    checks = copula_checks(prepare(survey, baseline))
+    checks.write_parquet(directory / f"{name}-copula.parquet")
+
+
+@app.command
+def other_surveys() -> None:
+    """Compare the Headline Norm Factors Across Repeated Surveys."""
+    sources = {"gss": "GSS", "anes": "ANES", "ces": "CES", "ess-DE": "ESS (Germany)"}
+    summaries = {
+        label: yearly_summary(
+            decompose(pl.read_parquet(OUTPUT / source / "draws.parquet"))
+        )
+        for source, label in sources.items()
+        if (OUTPUT / source / "draws.parquet").exists()
+    }
+
+    archive = OUTPUT / "voteview" / "history.parquet"
+    if archive.exists():
+        rolls = pl.read_parquet(archive).filter(pl.col("congress").is_between(101, 118))
+        for chamber in ("House", "Senate"):
+            estimates = rolls.filter(chamber=chamber).select(
+                "year",
+                estimand=pl.lit("concentration"),
+                draw=pl.lit(0),
+                value="concentration",
+            )
+            summaries[chamber] = yearly_summary(decompose(estimates))
+
+    if summaries:
+        ap.plot.save_figure(
+            survey_factors(summaries), "other-surveys", OUTPUT / "figures"
+        )
 
 
 @app.command
 def figures() -> None:
     """Draw Figures and Tables From Every Saved Fit, Diagnostic, and Robustness Check."""
+    other_surveys()
+
     for directory in sorted(path.parent for path in OUTPUT.glob("*/draws.parquet")):
         source = directory.name
         draws = pl.read_parquet(directory / "draws.parquet")
-        summary = yearly_summary(decompose(draws))
-        groups = pl.read_parquet(directory / "groups.parquet").filter(
-            grouping=DECOMPOSITION_GROUPING
-        )
-        figures = {
-            "total": total(summary),
-            "decomposition": decomposition(
+        manifest = directory / "fit.json"
+        metadata = json.loads(manifest.read_text()) if manifest.exists() else {}
+        standardized = not metadata.get("scale_model", True)
+        figures = {}
+
+        if standardized:
+            figures["concentration"] = concentration(
+                yearly_summary(draws.filter(estimand="concentration"))
+            )
+        else:
+            summary = yearly_summary(decompose(draws))
+            figures["total"] = total(summary)
+
+        if (
+            not standardized
+            and (directory / "groups.parquet").exists()
+            and DECOMPOSITION_GROUPING
+            in metadata.get("groupings", [DECOMPOSITION_GROUPING])
+        ):
+            groups = pl.read_parquet(directory / "groups.parquet").filter(
+                grouping=DECOMPOSITION_GROUPING
+            )
+            figures["shares"] = shares(yearly_summary(groups))
+
+            figures["decomposition"] = decomposition(
                 summary, yearly_summary(group_decomposition(groups))
-            ),
-            "shares": shares(yearly_summary(groups)),
-        }
+            )
 
         for name, figure in figures.items():
             ap.plot.save_figure(figure, f"{source}-{name}", OUTPUT / "figures")
 
     for name, (source, layers, pairs) in ELLIPSES.items():
+        if not (OUTPUT / source / "variances.parquet").exists():
+            continue
+
         latent = LatentFit.load(OUTPUT / source)
         ap.plot.save_figure(panels(latent, pairs, layers), name, OUTPUT / "figures")
         # the paper names each figure's years and items from this file
@@ -212,13 +345,18 @@ def figures() -> None:
         (OUTPUT / "figures" / f"{name}.json").write_text(json.dumps(context, indent=2))
 
     for path in sorted((OUTPUT / "diagnostics").glob("*-copula.parquet")):
-        figure = copula_misfit(pl.read_parquet(path))
+        checks_frame = pl.read_parquet(path)
+
+        if checks_frame.is_empty():
+            continue
+
+        figure = copula_misfit(checks_frame)
         ap.plot.save_figure(figure, path.stem, OUTPUT / "figures")
 
     checks: dict[str, dict[str, pl.DataFrame]] = {}
 
     for path in sorted((OUTPUT / "draws").glob("*.parquet")):
-        source, check = path.stem.split("-", 1)
+        source, check = path.stem.rsplit("-", 1)
         draws = pl.read_parquet(path).drop("spec")
         checks.setdefault(source, {})[check] = endpoint_growth(draws)
 

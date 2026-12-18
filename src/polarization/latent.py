@@ -130,7 +130,7 @@ class LatentFit:
         """
         table, column = (self.variances, "p50") if smoothed else (self.locations, "s")
         values = dict(table.filter(year=year).select("item", column).iter_rows())
-        return np.array([values[item] for item in items])
+        return np.array([values[item] for item in items], dtype=float)
 
     def scales(
         self,
@@ -167,7 +167,7 @@ class LatentFit:
     def means(self, year: int, items: Sequence[str]) -> np.ndarray:
         """Latent Means Relative to the Base Year."""
         means = dict(self.locations.filter(year=year).select("item", "mu").iter_rows())
-        return np.array([means[item] for item in items])
+        return np.array([means[item] for item in items], dtype=float)
 
     def thresholds(self, item: str) -> np.ndarray:
         """Cuts in Base-Year Units, the Same in Every Year."""

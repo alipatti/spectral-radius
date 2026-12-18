@@ -45,6 +45,7 @@ def _frame_bytes(survey: Survey) -> bytes:
 def fingerprint(survey: Survey, spec: Spec) -> str:
     """Hash the Survey, the Spec, and the Code Behind a Fit."""
     digest = sha256(_frame_bytes(survey))
+    digest.update(bytes([survey.census]))
     digest.update(repr(spec).encode())
 
     for path in sorted(PACKAGE.rglob("*.py")):

@@ -236,23 +236,74 @@ def item_system(
     return scores, information, jacobian
 
 
-# gauss-legendre quadrature on the correlation angle and the conditional intervals
+# gauss-legendre quadrature for owen's t and the conditional intervals
 _NODES, _WEIGHTS = np.polynomial.legendre.leggauss(32)
 _LEFT = (_NODES + 1) / 2
 _RIGHT = _LEFT[::-1].copy()
 _LOG_WEIGHT = np.log(_WEIGHTS / 2)
 
 
+def _owens_t(h: Array, slope: Array) -> Array:
+    """Integrate Owen's T for a Nonnegative Height and a Slope in the Unit Interval."""
+    t = slope[..., None] * _LEFT
+    integrand = jnp.exp(-(h[..., None] ** 2) * (1 + t * t) / 2) / (1 + t * t)
+    return slope * (integrand @ _WEIGHTS) / (4 * np.pi)
+
+
+def _conditional_bound(h: Array, k: Array, r: Array) -> Array:
+    # form k - r h from exact differences so that it survives |r| near one
+    offset = jnp.where(r > 0, (k - h) + (1 - r) * h, (k + h) - (1 + r) * h)
+    return offset / jnp.sqrt((1 - r) * (1 + r))
+
+
+@jax.custom_jvp
+def _dependence(x: Array, y: Array, r: Array) -> Array:
+    """Subtract the Independent Mass From the Bivariate Normal CDF at Finite Cuts.
+
+    Owen's decomposition keeps both integrands analytic on the unit interval,
+    so one quadrature rule holds its absolute accuracy at every correlation.
+    """
+
+    def half(h: Array, k: Array) -> Array:
+        u = _conditional_bound(h, k, r)
+        p, q = abs(h), abs(u)
+        low, high = jnp.minimum(p, q), jnp.maximum(p, q)
+        t = _owens_t(high, low / jnp.where(high > 0, high, 1))
+        # reflect slopes above one onto the unit interval
+        cp, cq = sp.ndtr(p), sp.ndtr(q)
+        t = jnp.where(q > p, (cp + cq) / 2 - cp * cq - t, t)
+        return sp.ndtr(h) / 2 - jnp.where((u < 0) ^ (h < 0), -t, t)
+
+    joint = half(x, y) + half(y, x) - ((x < 0) ^ (y < 0)) / 2
+    # the decomposition has no limit at the origin, where the orthant mass is exact
+    origin = (x == 0) & (y == 0)
+    joint = jnp.where(origin, 0.25 + jnp.arcsin(r) / (2 * np.pi), joint)
+    return joint - sp.ndtr(x) * sp.ndtr(y)
+
+
+@_dependence.defjvp
+def _dependence_jvp(
+    primals: tuple[Array, Array, Array], tangents: tuple[Array, Array, Array]
+) -> tuple[Array, Array]:
+    """Differentiate in Closed Form: Conditional CDFs in the Cuts, Density in Rho."""
+    x, y, r = primals
+    dx, dy, dr = tangents
+
+    def partial(h: Array, k: Array) -> Array:
+        conditional = sp.ndtr(_conditional_bound(h, k, r)) - sp.ndtr(k)
+        return jnp.exp(-h * h / 2) / np.sqrt(2 * np.pi) * conditional
+
+    density = jnp.exp(-((x - y) ** 2 / (1 - r) + (x + y) ** 2 / (1 + r)) / 4) / (
+        2 * np.pi * jnp.sqrt((1 - r) * (1 + r))
+    )
+    return _dependence(x, y, r), partial(x, y) * dx + partial(y, x) * dy + density * dr
+
+
 def _corner_logp(r: Array, a: Array, b: Array) -> Array:
-    x, y = a[:, None, None], b[None, :, None]
+    x, y = a[:, None], b[None, :]
     finite = jnp.isfinite(x) & jnp.isfinite(y)
-    x, y = jnp.where(finite, x, 0), jnp.where(finite, y, 0)
-    angle = jnp.arcsin(r) / 2
-    sine = jnp.sin((1 + _NODES) * angle)
-    minus, plus = 0.25 / (1 - sine), 0.25 / (1 + sine)
-    density = jnp.exp(-((x - y) ** 2) * minus - (x + y) ** 2 * plus)
-    corners = angle * (density @ _WEIGHTS) / (2 * np.pi)
-    corners = jnp.pad(jnp.where(finite[:, :, 0], corners, 0), 1)
+    corners = _dependence(jnp.where(finite, x, 0), jnp.where(finite, y, 0), r)
+    corners = jnp.pad(jnp.where(finite, corners, 0), 1)
     base = jnp.exp(item_logp(a)[:, None] + item_logp(b)[None, :])
     mass = base + jnp.diff(jnp.diff(corners, axis=0), axis=1)
     return jnp.where(mass > 0, jnp.log(jnp.where(mass > 0, mass, 1)), -jnp.inf)
@@ -319,7 +370,8 @@ def pair_logp(r: Array, a: Array, b: Array, occupied: Array | bool) -> Array:
         & (x[:, 1:] > x[:, :-1])[:, :, None]
         & (y[:, 1:] > y[:, :-1])[:, None, :]
     )
-    direct = valid & ((logp < np.log(1e-7)) | (abs(r) > 0.98)[:, None, None])
+    # differenced corners lose relative accuracy only in small cells
+    direct = valid & (logp < np.log(1e-7))
 
     def refine(values: Array) -> Array:
         block = 16
@@ -392,8 +444,9 @@ def _blocks(
     r: np.ndarray, a: np.ndarray, b: np.ndarray, counts: np.ndarray
 ) -> Iterator[tuple[int, tuple[np.ndarray, ...]]]:
     n, left, right = counts.shape
-    dims = max(MIN_CUTS + 1, left), max(MIN_CUTS + 1, right)
-    for start in range(0, n, BATCH):
+    dims = left, right
+    # evaluate one padded block even without pairs so that outputs keep their shape
+    for start in range(0, max(n, 1), BATCH):
         stop = min(start + BATCH, n)
         yield (
             stop - start,

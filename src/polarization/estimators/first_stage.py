@@ -22,6 +22,10 @@ from polarization.estimators.thresholds import ItemFit, fit_thresholds
 from polarization.estimators.walk import ScaleObservations
 
 
+class MissingPairsError(ValueError):
+    """Some Item Pairs Have No Joint Respondents."""
+
+
 @dataclass(frozen=True)
 class FirstStage:
     """Store Labeled Marginal Estimates, Their Walk Inputs, and Jackknife Refits."""
@@ -43,6 +47,11 @@ class FirstStage:
     @property
     def coefficients(self) -> np.ndarray | None:
         return None if self.replicates is None else self.replicates.coefficients
+
+    @property
+    def concentration(self) -> np.ndarray:
+        """Average Corrected Squared Correlations Including the Unit Diagonal."""
+        return np.array([k.corrected(self.correction).mean() for k in self.kernels])
 
 
 def fit_first_stage(
@@ -100,7 +109,7 @@ def fit_first_stage(
         for j in np.flatnonzero(np.isnan(kernel.rho))
     ]
     if missing_pairs:
-        raise ValueError(
+        raise MissingPairsError(
             f"{len(missing_pairs)} Pairs Without Joint Respondents: {missing_pairs[:5]}"
         )
 
@@ -108,7 +117,9 @@ def fit_first_stage(
         kernels = tuple(
             replace(
                 kernel,
-                replicates=np.array([rho[t] for _, rho in refits]),
+                replicates=np.array([rho[t] for _, rho in refits]).reshape(
+                    len(refits), len(kernel.rho)
+                ),
                 coefficients=replicates.coefficients,
             )
             for t, kernel in enumerate(kernels)

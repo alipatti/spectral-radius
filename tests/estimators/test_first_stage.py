@@ -1,9 +1,44 @@
+from dataclasses import replace
+
 import numpy as np
 import polars as pl
 import pytest
 
 from polarization.data.survey import Survey
+from polarization.estimators.correction import Correction
+from polarization.estimators.first_stage import FirstStage, fit_first_stage
+from polarization.estimators.groups import fit_groups
 from polarization.estimators.two_stage import fit_two_stage
+
+
+@pytest.mark.parametrize("correction", ["iterated", "bootstrap", "jackknife"])
+def test_census(
+    simulated_survey: Survey, first_stage: FirstStage, correction: Correction
+) -> None:
+    """Keep Point Estimates and Eliminate Sampling Error for Any Census."""
+    survey = replace(simulated_survey, census=True).balanced()
+    assert survey.without(["a"]).census
+    stage = fit_first_stage(survey, correction=correction)
+    assert stage.correction == correction
+    np.testing.assert_allclose(stage.scales.values, first_stage.scales.values)
+    np.testing.assert_array_equal(stage.scales.covariance, 0)
+
+    for kernel, sample in zip(stage.kernels, first_stage.kernels, strict=True):
+        assert kernel.influences.shape == (0, len(kernel.rho))
+        np.testing.assert_array_equal(kernel.variance, 0)
+        np.testing.assert_allclose(
+            kernel.corrected(correction), sample.corrected("none")
+        )
+
+
+def test_census_groups(simulated_survey: Survey) -> None:
+    """Eliminate Sampling Variation in Group Shares and Means."""
+    survey = replace(simulated_survey, census=True)
+    stage = fit_first_stage(survey)
+
+    for group in fit_groups(survey, stage, "party"):
+        assert group.share_influences.size == group.influences.size == 0
+        np.testing.assert_array_equal(group.covariance, 0)
 
 
 @pytest.mark.parametrize(

@@ -2,7 +2,7 @@ from pathlib import Path
 
 import polars as pl
 
-from polarization.data.fielding import fielded_items
+from polarization.data.fielding import fielded_items, ordered_response, recode_responses
 from polarization.data.survey import Survey, recode_groups
 
 from .download import CDF, cached_ddi, cached_subset
@@ -97,19 +97,12 @@ def _historical_design(
 
 
 def _response(name: str, codes: list[int]) -> pl.Expr:
-    levels = range(1, len(codes) + 1)
-
-    def ordered(codes: list[int]) -> pl.Expr:
-        return pl.col(name).replace_strict(
-            codes, levels, default=None, return_dtype=pl.Int64
-        )
-
-    value = ordered(codes)
+    value = ordered_response(name, codes)
 
     for year, overrides in CURATION[name].get("year_codes", {}).items():
         value = (
             pl.when(pl.col("year") == int(year))
-            .then(ordered(overrides))
+            .then(ordered_response(name, overrides))
             .otherwise(value)
         )
 
@@ -162,14 +155,7 @@ def recode_anes(
     )
     sample = raw.join(respondents.select(keys), on=keys, how="semi", validate="m:m")
     items = fielded_items(raw, metadata)
-    codes = metadata.filter(pl.col("item").is_in(raw.columns)).select("item", "codes")
-    responses = (
-        sample.lazy()
-        .select(*keys, *(_response(name, levels) for name, levels in codes.iter_rows()))
-        .unpivot(index=keys, variable_name="item", value_name="response")
-        .drop_nulls("response")
-        .collect()
-    )
+    responses = recode_responses(sample, metadata, _response)
     return Survey(respondents, items, responses, recode_groups(sample, CUT_CODES))
 
 

@@ -13,7 +13,7 @@ class TwoStageFit:
     """Store Both Stages in Year-Major, Alphabetical Item Order."""
 
     first_stage: FirstStage
-    posterior: WalkPosterior
+    posterior: WalkPosterior | None
     min_eigenvalues: np.ndarray
     projection_distances: np.ndarray
 
@@ -64,6 +64,9 @@ def fit_walk(
     projected, minimum, distances = project_kernels(
         np.stack([k.corrected(first_stage.correction) for k in first_stage.kernels])
     )
+    if not first_stage.scales.values.size:
+        return TwoStageFit(first_stage, None, minimum, distances)
+
     prior = WalkPrior(first_stage.years, projected[:-1])
     model = WalkModel(prior, first_stage.scales)
     return TwoStageFit(

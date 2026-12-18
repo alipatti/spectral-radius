@@ -66,7 +66,10 @@ def test_recover_location_scale(
     stage, truth = recovery
     fit = stage.thresholds
     observed = (
-        scale_table(fit)["mu" if parameter == "mu" else "s"].to_numpy().reshape(3, 2)
+        scale_table(fit)
+        .drop_nulls("s")["mu" if parameter == "mu" else "s"]
+        .to_numpy()
+        .reshape(3, 2)
     )
     expected = truth.mu[:, 1:] if parameter == "mu" else np.exp(truth.s[:, 1:] / 2)
 

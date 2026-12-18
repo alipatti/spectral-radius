@@ -43,7 +43,6 @@ class ItemFit:
     def anchored_parameters(self) -> np.ndarray:
         """Express Identified Locations and Log Scales Relative to the Base Year."""
         parameters = np.full((len(self.years), 2), np.nan)
-        parameters[0] = 0
 
         if len(self.regular) and self.regular[0] == 0:
             parameters[self.regular] = np.column_stack((self.location, self.log_scale))

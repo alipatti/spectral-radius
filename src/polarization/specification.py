@@ -28,8 +28,8 @@ class Spec:
     """Identifier used in file names and data frames."""
     label: str = "Baseline"
     """Display name for legends and tables, in typst markup."""
-    start: int = 1988
-    end: int | None = 2018
+    start: int | None = None
+    end: int | None = None
     """Inclusive window of the balanced panel, open-ended when None."""
     drop: tuple[str, ...] = ()
     """Items removed from the survey."""
@@ -48,7 +48,8 @@ BASELINE = Spec()
 
 def prepare(survey: Survey, spec: Spec) -> Survey:
     """Restrict a Survey to the Spec's Window and Items."""
-    return survey.balanced(spec.start, spec.end).without(spec.drop)
+    panel = survey.balanced(spec.start, spec.end)
+    return panel.without(spec.drop) if spec.drop else panel
 
 
 def fit(

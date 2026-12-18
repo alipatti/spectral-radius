@@ -4,9 +4,10 @@
 
 #let sources = yaml("data-sources.yaml")
 
-Requiring design variables rules out more candidates than anything else.
-Among the candidates, only the European Social Survey and British Social Attitudes have both design variables and many items with four or more categories, which are the only items that test scale.
-#footnote[Counts for candidate sources come from agent reports, not questionnaires. Verify them when writing a loader.]
+The first panel lists the sources I use and their coverage before sample restrictions.
+The last two panels give approximate counts for other candidate surveys.
+Binary questions identify latent correlations under the Gaussian copula.
+Estimating changes in scale requires questions with at least three categories, and testing threshold invariance requires at least four.
 
 #figure(
   placement: none,

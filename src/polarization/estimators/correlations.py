@@ -4,7 +4,6 @@ from scipy.optimize.elementwise import find_minimum
 from polarization.data.design import SurveyYear
 from polarization.data.margins import pair_counts
 from polarization.estimators.measurement import (
-    MIN_CUTS,
     pad_to,
     pair_derivatives,
     pair_likelihood,
@@ -28,16 +27,37 @@ def pair_posterior(
     return pair_likelihood(r, a, b, counts) + penalty
 
 
+def _penalized_derivatives(
+    r: np.ndarray, a: np.ndarray, b: np.ndarray, counts: np.ndarray
+) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
+    score, information, left, right = pair_derivatives(r, a, b, counts)
+    information += penalty_weight(counts) * 2 * (1 + r * r) / (1 - r * r) ** 2
+    return score, information, left, right
+
+
 def pair_influences(
     r: np.ndarray, a: np.ndarray, b: np.ndarray, counts: np.ndarray
 ) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
-    score, information, left, right = pair_derivatives(r, a, b, counts)
-    information += penalty_weight(counts) * 2 * (1 + r * r) / (1 - r * r) ** 2
+    score, information, left, right = _penalized_derivatives(r, a, b, counts)
     return (
         score / information[:, None, None],
         left / information[:, None],
         right / information[:, None],
     )
+
+
+def _newton_step(
+    r: np.ndarray, a: np.ndarray, b: np.ndarray, counts: np.ndarray
+) -> np.ndarray:
+    cells, information, *_ = _penalized_derivatives(r, a, b, counts)
+    score = np.where(counts > 0, counts * cells, 0).sum(axis=(1, 2))
+    return (score - penalty_weight(counts) * 2 * r / (1 - r * r)) / information
+
+
+# the search only has to land in the mode's newton basin: likelihood values
+# cannot resolve a maximizer below the square root of their rounding error.
+SEARCH_TOLERANCE = 1e-4
+NEWTON_STEPS = 2
 
 
 def _fit_batch(counts: np.ndarray, a: np.ndarray, b: np.ndarray) -> np.ndarray:
@@ -72,7 +92,7 @@ def _fit_batch(counts: np.ndarray, a: np.ndarray, b: np.ndarray) -> np.ndarray:
             objective,
             (grid[k], grid[k + 1], grid[k + 2]),
             args=(pair,),
-            tolerances={"xatol": 2e-8, "fatol": 0, "frtol": 0},
+            tolerances={"xatol": SEARCH_TOLERANCE, "fatol": 0, "frtol": 0},
         )
         if not np.all(modes.success):
             raise RuntimeError(
@@ -84,9 +104,16 @@ def _fit_batch(counts: np.ndarray, a: np.ndarray, b: np.ndarray) -> np.ndarray:
         take = modes.f_x == best[pair]
         result[pair[take]] = np.tanh(modes.x[take])
 
-    return np.where(
-        np.isfinite(a).any(axis=1) & np.isfinite(b).any(axis=1), result, np.nan
-    )
+    identified = np.isfinite(a).any(axis=1) & np.isfinite(b).any(axis=1)
+    fitted = np.flatnonzero(identified & np.isfinite(result))
+
+    # solve the penalized score equation at the selected mode
+    for _ in range(NEWTON_STEPS):
+        result[fitted] += _newton_step(
+            result[fitted], a[fitted], b[fitted], counts[fitted]
+        )
+
+    return np.where(identified, result, np.nan)
 
 
 def _occupied_pairs(
@@ -95,7 +122,7 @@ def _occupied_pairs(
     """Fit Occupied Pair Tables in Annual Upper-Triangle Coordinates."""
     # pad items to one width so that each year fits in a few large batches.
     # this assumes short scales: one wide item would pad every pair to its width.
-    width = max(MIN_CUTS, design.categories.max() - 1)
+    width = design.categories.max() - 1
     cuts = np.stack(
         [
             pad_to(

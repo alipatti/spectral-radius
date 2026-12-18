@@ -1,3 +1,4 @@
+from dataclasses import replace
 from pathlib import Path
 
 import numpy as np
@@ -8,6 +9,12 @@ from polarization.data.survey import Survey
 from polarization.specification import Spec
 
 SPEC = Spec(start=0, end=None)
+
+
+def test_fingerprint_tracks_design(simulated_survey: Survey) -> None:
+    """Distinguish a Census From a Sample With the Same Observations."""
+    census = replace(simulated_survey, census=True)
+    assert fingerprint(census, SPEC) != fingerprint(simulated_survey, SPEC)
 
 
 def test_cached_fit_reloads_with_generator_state(

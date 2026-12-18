@@ -4,7 +4,7 @@ from functools import partial
 import numpy as np
 import polars as pl
 
-from polarization.estimands import Estimands
+from polarization.estimands import Estimands, Split
 from polarization.estimators.correction import corrected, corrected_draws
 from polarization.estimators.first_stage import FirstStage
 from polarization.estimators.groups import GroupFit, GroupFits
@@ -28,6 +28,8 @@ ADDITIVE = frozenset(
 
 _FIXED_BINARY = "fixed_binary_squared_norm"
 _REPORTED = (*(field.name for field in fields(Estimands)), "identifying_squared_norm")
+# every functional drawn per year, identified or not
+_DRAWN = (*_REPORTED, _FIXED_BINARY, "mean_log_variance")
 
 type Upper = tuple[np.ndarray, np.ndarray]
 
@@ -51,6 +53,10 @@ def _quadratic(
     return _contract(variances**2, diagonal) + 2 * _contract(products, pairs)
 
 
+def _concentration(squared: np.ndarray, q: int) -> np.ndarray:
+    return (q + 2 * squared.sum(axis=-1)) / q**2
+
+
 def kernel_statistics(
     log_scales: np.ndarray,
     pairs: np.ndarray,
@@ -70,7 +76,7 @@ def kernel_statistics(
     return {
         "squared_norm": norm(variances),
         "trace": variances.sum(axis=-1),
-        "concentration": (q + 2 * squared.sum(axis=-1)) / q**2,
+        "concentration": _concentration(squared, q),
         "identifying_squared_norm": norm(np.where(identifying, variances, 0)),
         _FIXED_BINARY: norm(np.where(identifying, variances, median_scales)),
         "mean_log_variance": log_scales.mean(axis=-1),
@@ -122,8 +128,9 @@ def estimand_draws(
     functional at the draw's scales, corrected for bias, plus centered
     multiplier noise from the cluster scores.
     """
-    paths = fit.posterior.draw(rng, size)
     stage = fit.first_stage
+
+    paths = fit.posterior.draw(rng, size) if fit.posterior else None
     identifying = np.isin(np.arange(len(stage.items)), stage.scales.item_index)
     frames = [
         pl.DataFrame(
@@ -132,16 +139,37 @@ def estimand_draws(
                 "estimand": name,
                 "draw": np.arange(size),
                 "value": value,
-            }
+            },
+            schema_overrides={"year": pl.Int64, "value": pl.Float64},
         )
         for t, (year, kernel) in enumerate(
             zip(stage.years.tolist(), stage.kernels, strict=True)
         )
-        for name, value in _year_draws(
-            paths[:, t], kernel, stage, identifying, rng
+        for name, value in (
+            _year_draws(paths[:, t], kernel, stage, identifying, rng)
+            if paths is not None
+            else _unscaled_draws(kernel, stage, rng, size)
         ).items()
     ]
     return pl.concat(frames)
+
+
+def _unscaled_draws(
+    kernel: KernelFit,
+    stage: FirstStage,
+    rng: np.random.Generator,
+    size: int,
+) -> dict[str, np.ndarray | None]:
+    """Retain Only the Functional Identified by the Correlation Matrix."""
+    draws = corrected_draws(
+        lambda _, pairs: {"concentration": _concentration(pairs**2, kernel.n_items)},
+        np.empty((size, 0)),
+        (kernel.estimate,),
+        rng,
+        stage.correction,
+        stage.coefficients,
+    )
+    return dict.fromkeys(_DRAWN) | draws
 
 
 def variance_draws(
@@ -150,7 +178,6 @@ def variance_draws(
     size: int = 1000,
 ) -> pl.DataFrame:
     """Draw Each Item's Log Variance by Year in Long Form."""
-    paths = fit.posterior.draw(rng, size)
     stage = fit.first_stage
     years, items = np.meshgrid(stage.years, stage.items, indexing="ij")
     return pl.DataFrame(
@@ -158,9 +185,9 @@ def variance_draws(
             "year": np.tile(years.ravel(), size),
             "item": np.tile(items.ravel(), size),
             "draw": np.repeat(np.arange(size), years.size),
-            "value": paths.ravel(),
+            "value": fit.posterior.draw(rng, size).ravel() if fit.posterior else None,
         },
-        schema_overrides={"year": pl.Int64},
+        schema_overrides={"year": pl.Int64, "value": pl.Float64},
     )
 
 
@@ -226,6 +253,16 @@ def group_draws(
     The correlations, group shares, and group means come from the same
     respondents, so one multiplier vector per draw perturbs all three.
     """
+    if fit.posterior is None:
+        names = [*GROUP_TERMS, *(field.name for field in fields(Split))]
+        return (
+            pl.DataFrame({"grouping": list(groups)}, schema={"grouping": pl.String})
+            .join(pl.DataFrame({"year": fit.first_stage.years}), how="cross")
+            .join(pl.DataFrame({"estimand": names}), how="cross")
+            .join(pl.DataFrame({"draw": np.arange(size)}), how="cross")
+            .with_columns(value=pl.lit(None, pl.Float64))
+        )
+
     paths = fit.posterior.draw(rng, size)
     stage = fit.first_stage
     frames = [
@@ -236,7 +273,8 @@ def group_draws(
                 "estimand": name,
                 "draw": np.arange(size),
                 "value": value,
-            }
+            },
+            schema_overrides={"year": pl.Int64, "value": pl.Float64},
         )
         for grouping, fits in groups.items()
         for t, (kernel, group) in enumerate(zip(stage.kernels, fits, strict=True))
@@ -267,6 +305,17 @@ def between_table(
     plug-in as it does a squared correlation, and the stage's correction
     removes it. Each pair appears once, with its items in the stage's order.
     """
+    if not groups:
+        return pl.DataFrame(
+            schema={
+                "grouping": pl.String,
+                "year": pl.Int64,
+                "item_a": pl.String,
+                "item_b": pl.String,
+                "between": pl.Float64,
+            }
+        )
+
     items = np.array(stage.items)
     upper = np.triu_indices(len(items))
 
@@ -468,9 +517,15 @@ def kernel_diagnostics(fit: TwoStageFit) -> pl.DataFrame:
     )
 
 
-def hyperparameter_summary(posterior: HyperparameterPosterior) -> pl.DataFrame:
+def hyperparameter_summary(posterior: HyperparameterPosterior | None) -> pl.DataFrame:
     """Summarize the Weighted Posterior on the Original Scales."""
     rows = []
+    if posterior is None:
+        return pl.DataFrame({"parameter": ["omega", "psi"]}).with_columns(
+            pl.lit(None, pl.Float64).alias(name)
+            for name in ("mean", "sd", "p05", "p50", "p95", "ess")
+        )
+
     positive = posterior.weights > 0
     weights = posterior.weights[positive]
 
@@ -508,11 +563,10 @@ def cut_table(fits: dict[str, ItemFit]) -> pl.DataFrame:
 
 
 def scale_table(fits: dict[str, ItemFit]) -> pl.DataFrame:
-    """Label Base-Anchored Locations and Log Scales of Ordered Items."""
+    """Label Base-Anchored Locations and Log Scales, Null for Unidentified Items."""
     rows = [
         (year, item, mu, s)
         for item, fit in fits.items()
-        if fit.a.shape[1] > 1
         for year, (mu, s) in zip(fit.years, fit.anchored_parameters(), strict=True)
     ]
     schema = {**_ITEM_KEY, "mu": pl.Float64, "s": pl.Float64}

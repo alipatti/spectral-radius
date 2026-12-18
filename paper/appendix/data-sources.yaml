@@ -9,7 +9,8 @@
   Download: Yes
   Design: PSU and strata from 1975
   Notes: >-
-    The core source, used by DiMaggio et al., DellaPosta, and Desmet and Wacziarg.
+    DiMaggio et al., DellaPosta, and Desmet and Wacziarg use the GSS.
+    The balanced sample contains 56 items from 1988 through 2018.
     Split ballots since 1988 leave many pairs never asked together, and since the 2021 move to web the form design leaves the full covariance matrix unidentified.
 
 - Group: In use
@@ -20,10 +21,54 @@
   Download: Web form
   Design: PSU and strata from 1996, PSU only in 2008
   Notes: >-
-    The main political survey, used by Abramowitz and Saunders, Baldassarri and Gelman, and Hill and Tausanovitch.
+    Abramowitz and Saunders, Baldassarri and Gelman, and Hill and Tausanovitch use the ANES.
+    The balanced sample contains 24 items from 2004 through 2024.
     The cumulative file has no design variables, so the loader pulls them from each year's time-series file.
     The 2008 strata are suppressed in the public release and sit in an errata spreadsheet that we have not yet fetched.
     Mode changes in 2012 and 2020 coincide with the recent trend.
+
+- Group: In use
+  Source: CES
+  Years: 2006--2024
+  Items: 55, 40 binary
+  Panel: Small
+  Download: API
+  Design: Weights only
+  Notes: >-
+    I link the Cooperative Election Study's cumulative policy and common content files by year and respondent.
+    I extend the policy series with annual releases for 2022--24 and count distinct question versions separately.
+    No item spans all 19 years.
+    Seven binary questions recur every year from 2014 through 2024.
+    They cover abortion, guns, environmental regulation, and the Affordable Care Act.
+    I use post-election respondents and weights in 2018 because the environmental questions moved to that interview.
+    The resulting sample includes 454,258 respondents across 11 surveys.
+
+- Group: In use
+  Source: ESS
+  Years: 2002--2023
+  Items: 8, all with 4+ categories
+  Panel: No
+  Download: API, login
+  Design: PSU and strata when available
+  Notes: >-
+    I use the integrated files for rounds 1--11 of the European Social Survey and index each round by its start year.
+    I analyze each country separately with poststratification weights.
+    Six questions concern immigration, one concerns redistribution, and one concerns gay rights.
+    The separate self-completion sample in round 10 falls outside the integrated file.
+
+- Group: In use
+  Source: Voteview
+  Years: 1789--present
+  Items: Binary roll calls
+  Panel: Members
+  Download: CSV
+  Design: Census
+  Notes: >-
+    I use recorded yeas and nays on all contested votes in the US House and Senate.
+    The figure covers the 101st through 118th Congresses (1989--2024).
+    Each chamber and Congress has its own agenda, so changes in the votes selected can change concentration even if legislators' views stay fixed.
+    I treat the participating members of each chamber and Congress as the full population.
+    The sampling variance and the resulting bias correction are therefore zero.
 
 - Group: US candidates
   Source: Pew Values
@@ -43,27 +88,6 @@
   Design: Weights only
   Notes: Needed to reproduce Desmet, Ortuño-Ortín, and Wacziarg. Web panels since 2011.
 
-- Group: US candidates
-  Source: CES
-  Years: 2006--2024
-  Items: Many, mostly binary
-  Panel: Small
-  Download: API
-  Design: None (opt-in)
-  Notes: >-
-    Huge samples give precise correlations and group splits in recent years, but binary items say little about scale, and team modules go to different respondents.
-
-- Group: US candidates
-  Source: Voteview
-  Years: 1789--present
-  Items: Binary roll calls
-  Panel: Members
-  Download: CSV
-  Design: Not a survey
-  Notes: >-
-    The elite comparison for Hill and Tausanovitch and McCarty, Poole, and Rosenthal.
-    It gives ideal points to compare trends with, not a covariance matrix.
-
 - Group: International candidates
   Source: BSA
   Years: 1983--present
@@ -81,15 +105,6 @@
   Download: Login
   Design: Restricted files
   Notes: The German counterpart to the GSS, West Germany only before 1991. Web and mail with a three-way split since 2021.
-
-- Group: International candidates
-  Source: ESS
-  Years: 2002--present
-  Items: 21-item values battery, 6-point, plus more
-  Panel: No
-  Download: API
-  Design: PSU and strata
-  Notes: More than 30 countries on one questionnaire, but only about 20 years. Rotating modules, and self-completion in some countries since 2020.
 
 - Group: International candidates
   Source: WVS/EVS

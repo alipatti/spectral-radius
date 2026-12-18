@@ -61,6 +61,13 @@ class SurveyYear:
     strata: np.ndarray
     """Stratum of each cluster, None when unstratified."""
 
+    census: bool = False
+
+    @property
+    def n_clusters(self) -> int:
+        """Count independent sampling units contributing sampling variation."""
+        return 0 if self.census else len(self.strata)
+
     @cached_property
     def membership(self) -> csr_array:
         """Map Respondents to Their Clusters, Scaled by Their Weights."""
@@ -88,6 +95,9 @@ class SurveyYear:
 
     def cluster_totals(self, scores: np.ndarray | csr_array) -> np.ndarray:
         """Aggregate Weighted Scores and Adjust Within Strata."""
+        if self.census:
+            return np.empty((0, *scores.shape[1:]))
+
         totals = self.membership @ scores
         return stratified_totals(
             totals.toarray() if issparse(totals) else totals, self.strata
@@ -122,6 +132,7 @@ def prepare_years(survey: Survey) -> tuple[SurveyYear, ...]:
                 group["weight"].to_numpy(),
                 group["cluster"].to_numpy(),
                 strata,
+                census=survey.census,
             )
         )
     return tuple(result)
@@ -181,8 +192,14 @@ def jackknife_replicates(
     rng = np.random.default_rng(seed)
     factors = []
 
+    # a survey is a census in every year or in none
+    if any(design.census for design in designs):
+        return Replicates(
+            tuple(np.empty((0, len(d.weights))) for d in designs), np.empty(0)
+        )
+
     for design in designs:
-        n_clusters = len(design.strata)
+        n_clusters = design.n_clusters
         group = rng.permutation(n_clusters) % groups
         factor = np.full((groups, n_clusters), groups / (groups - 1))
         factor[group, np.arange(n_clusters)] = 0

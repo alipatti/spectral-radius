@@ -7,5 +7,5 @@ Both release primary sampling units and strata, which give design-based standard
 #footnote[The ANES 2008 strata are missing. Add them from the ANES errata spreadsheet.]
 The headline sample is the GSS items asked in every survey year from 1988 through 2018.
 The ANES sample starts in 2004.
-@sec:data-sources lists both sources and the candidates for extending the analysis to other surveys.
+@sec:data-sources describes both surveys, three additional data sources, and candidates for further analysis.
 #footnote[Port the item selection and coding from `paper/latex/gss.tex`.]
