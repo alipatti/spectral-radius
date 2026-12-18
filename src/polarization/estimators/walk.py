@@ -154,8 +154,6 @@ class WalkModel:
             scales.year_index,
             scales.item_index,
         )
-        if not observed.size:
-            raise ValueError("Supply Post-Base Scale Observations")
 
         self.prior = prior
         self._indices = (year_index - 1, item_index)
@@ -212,31 +210,34 @@ class WalkModel:
         """Evaluate the Marginal Density in Log Omega and Log Psi Coordinates."""
         return self.log_likelihood(theta) + float(np.sum(theta))
 
-    def posterior(self, rng: np.random.Generator, size: int = 1024) -> WalkPosterior:
-        """Importance-Correct a Student Proposal Based on the Modal Curvature."""
+    @cached_property
+    def identified(self) -> bool:
+        """Check Whether the Dispersion Posterior Is Proper."""
         elapsed, observed = self._data.T
 
-        if observed.size <= 3:
-            raise ValueError(
-                "Need Four Scale Observations for a Proper Dispersion Posterior"
-            )
-
-        if np.unique(elapsed).size < 3:
-            raise ValueError(
-                "Need Observations in Three Post-Base Years to Identify Psi"
-            )
+        if observed.size < 4 or np.unique(elapsed).size < 3:
+            return False
 
         values, shocks, _ = self._contrasts
         # flat scale priors need two contrasts per dispersion and three jointly.
         positive = values > len(values) * np.finfo(float).eps
         rank = positive.sum()
 
-        if rank < 2 or (
-            rank == 2
-            and np.linalg.norm(shocks[~positive])
-            <= np.linalg.norm(shocks) * len(values) * np.finfo(float).eps
-        ):
-            raise ValueError("Insufficient Dispersion Rank After Removing Drift")
+        return bool(
+            rank > 2
+            or (
+                rank == 2
+                and np.linalg.norm(shocks[~positive])
+                > np.linalg.norm(shocks) * len(values) * np.finfo(float).eps
+            )
+        )
+
+    def posterior(self, rng: np.random.Generator, size: int = 1024) -> WalkPosterior:
+        """Importance-Correct a Student Proposal Based on the Modal Curvature."""
+        if not self.identified:
+            raise ValueError("Unidentified Dispersion Posterior")
+
+        elapsed, observed = self._data.T
 
         residual = observed - elapsed * ((elapsed @ observed) / (elapsed @ elapsed))
         scale = np.sqrt(np.mean((residual**2 + self._sampling.diagonal()) / elapsed))

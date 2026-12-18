@@ -50,8 +50,31 @@ def test_census_concentration(binary_panel: Survey, correction: Correction) -> N
         estimand="concentration"
     )
 
-    for year, value in zip(stage.years, stage.concentration, strict=True):
+    for year, kernel in zip(stage.years, stage.kernels, strict=True):
+        value = kernel.corrected(correction).mean()
         np.testing.assert_allclose(draws.filter(year=year)["value"], value)
+
+
+@pytest.mark.parametrize("years", [2, 3, 4])
+def test_ordered_panel(years: int) -> None:
+    """Fit Concentration Alone Until Three Post-Base Years Identify Dispersion."""
+    config = SimulationConfig(
+        years=tuple(range(2000, 2000 + years)),
+        items={"a": 3, "b": 4},
+        respondents_per_year=500,
+    )
+    rng = np.random.default_rng(8)
+    stage = fit_first_stage(simulate(config)[0])
+    assert stage.scales.values.size == 2 * (years - 1)
+    fit = fit_walk(stage, rng, hyper_draws=128)
+    assert (fit.posterior is not None) == (years == 4)
+    report = estimand_quantiles(fit, rng, 32)
+
+    if years < 4:
+        assert (
+            report.drop_nulls("p50")["estimand"].to_list() == ["concentration"] * years
+        )
+        assert report["binary_scale_variance_share"].null_count() == report.height
 
 
 def test_unidentified_scales(binary_panel: Survey, simulated_survey: Survey) -> None:

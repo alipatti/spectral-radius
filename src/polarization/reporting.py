@@ -4,7 +4,7 @@ from functools import partial
 import numpy as np
 import polars as pl
 
-from polarization.estimands import Estimands, Split
+from polarization.estimands import Estimands
 from polarization.estimators.correction import corrected, corrected_draws
 from polarization.estimators.first_stage import FirstStage
 from polarization.estimators.groups import GroupFit, GroupFits
@@ -161,6 +161,11 @@ def _unscaled_draws(
     size: int,
 ) -> dict[str, np.ndarray | None]:
     """Retain Only the Functional Identified by the Correlation Matrix."""
+    # repeat one scalar instead of perturbing every pair for every draw
+    if len(kernel.influences) == 0:
+        concentration = _concentration(kernel.rho**2, kernel.n_items)
+        return dict.fromkeys(_DRAWN) | {"concentration": np.full(size, concentration)}
+
     draws = corrected_draws(
         lambda _, pairs: {"concentration": _concentration(pairs**2, kernel.n_items)},
         np.empty((size, 0)),
@@ -250,19 +255,11 @@ def group_draws(
 ) -> pl.DataFrame:
     """Draw the Between-Within Split of the Squared Norm for Each Cut.
 
+    Supply a fit with an identified scale posterior.
     The correlations, group shares, and group means come from the same
     respondents, so one multiplier vector per draw perturbs all three.
     """
-    if fit.posterior is None:
-        names = [*GROUP_TERMS, *(field.name for field in fields(Split))]
-        return (
-            pl.DataFrame({"grouping": list(groups)}, schema={"grouping": pl.String})
-            .join(pl.DataFrame({"year": fit.first_stage.years}), how="cross")
-            .join(pl.DataFrame({"estimand": names}), how="cross")
-            .join(pl.DataFrame({"draw": np.arange(size)}), how="cross")
-            .with_columns(value=pl.lit(None, pl.Float64))
-        )
-
+    assert fit.posterior is not None
     paths = fit.posterior.draw(rng, size)
     stage = fit.first_stage
     frames = [
@@ -517,15 +514,9 @@ def kernel_diagnostics(fit: TwoStageFit) -> pl.DataFrame:
     )
 
 
-def hyperparameter_summary(posterior: HyperparameterPosterior | None) -> pl.DataFrame:
+def hyperparameter_summary(posterior: HyperparameterPosterior) -> pl.DataFrame:
     """Summarize the Weighted Posterior on the Original Scales."""
     rows = []
-    if posterior is None:
-        return pl.DataFrame({"parameter": ["omega", "psi"]}).with_columns(
-            pl.lit(None, pl.Float64).alias(name)
-            for name in ("mean", "sd", "p05", "p50", "p95", "ess")
-        )
-
     positive = posterior.weights > 0
     weights = posterior.weights[positive]
 

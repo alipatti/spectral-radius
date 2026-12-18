@@ -155,6 +155,10 @@ def corrected(
     size: int = 4000,
 ) -> dict[str, np.ndarray]:
     """Correct a Plug-In Statistic That Does Not Depend on the Scales for Bias."""
+    # avoid replicating a fixed matrix across all draws
+    if len(estimates[0].influences) == 0:
+        return statistic(*(estimate.value for estimate in estimates))
+
     evaluations = evaluate(
         lambda _, *values: statistic(*values),
         np.zeros((size, 0)),

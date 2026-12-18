@@ -48,11 +48,6 @@ class FirstStage:
     def coefficients(self) -> np.ndarray | None:
         return None if self.replicates is None else self.replicates.coefficients
 
-    @property
-    def concentration(self) -> np.ndarray:
-        """Average Corrected Squared Correlations Including the Unit Diagonal."""
-        return np.array([k.corrected(self.correction).mean() for k in self.kernels])
-
 
 def fit_first_stage(
     survey: Survey,

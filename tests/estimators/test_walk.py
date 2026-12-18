@@ -163,7 +163,7 @@ def test_improper_dispersion_posterior(
             (years[t] - years[0]) * 0.15, t, np.zeros(t.size, dtype=int), np.eye(t.size)
         ),
     )
-    with pytest.raises(ValueError, match="Proper Dispersion Posterior"):
+    with pytest.raises(ValueError, match="Unidentified Dispersion Posterior"):
         model.posterior(np.random.default_rng(0))
 
 
@@ -248,7 +248,7 @@ def test_common_dispersion_requires_year_contrasts(n_years: int) -> None:
         prior, ScaleObservations(np.zeros(len(t)), t + 1, j, np.eye(len(t)))
     )
 
-    with pytest.raises(ValueError, match="Three Post-Base Years"):
+    with pytest.raises(ValueError, match="Unidentified Dispersion Posterior"):
         model.posterior(np.random.default_rng(0))
 
 
@@ -257,7 +257,7 @@ def test_shared_rank_two_dispersion_tail() -> None:
     prior = WalkPrior(np.arange(4), np.ones((3, 2, 2)))
     t, j = np.indices((3, 2)).reshape(2, -1)
     observed = ScaleObservations(np.zeros(len(t)), t + 1, j, np.eye(len(t)))
-    with pytest.raises(ValueError, match="Insufficient Dispersion Rank"):
+    with pytest.raises(ValueError, match="Unidentified Dispersion Posterior"):
         WalkModel(prior, observed).posterior(np.random.default_rng(0))
 
 

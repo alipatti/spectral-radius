@@ -26,11 +26,6 @@ class CutProjection:
     offsets: np.ndarray
     """Column offsets of each item's cuts."""
 
-    @property
-    def n_rows(self) -> int:
-        """Count Sampling Influences From This Year and All Other Years."""
-        return len(self.own) + len(self.shared)
-
     def rows(self, totals: np.ndarray, sensitivity: np.ndarray) -> np.ndarray:
         """Add Cut Noise to an Estimate's Own Cluster Totals.
 
@@ -129,7 +124,8 @@ def fit_year_kernel(
     items = cluster.items
     first, second = np.triu_indices(len(items), 1)
 
-    if not projection.n_rows:
+    # skip the cuts-by-pairs sensitivity matrix when there are no sampling rows
+    if cluster.n_clusters == 0:
         rho = pair_correlations(cluster, fits)
         empty = np.empty((0, len(rho)))
         return KernelFit(first, second, rho, empty, len(items), empty, None)

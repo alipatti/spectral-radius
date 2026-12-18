@@ -1,6 +1,7 @@
 from dataclasses import dataclass
 
 import numpy as np
+from loguru import logger
 
 from polarization.data.survey import Survey
 from polarization.estimators.correction import Correction
@@ -64,11 +65,13 @@ def fit_walk(
     projected, minimum, distances = project_kernels(
         np.stack([k.corrected(first_stage.correction) for k in first_stage.kernels])
     )
-    if not first_stage.scales.values.size:
-        return TwoStageFit(first_stage, None, minimum, distances)
-
     prior = WalkPrior(first_stage.years, projected[:-1])
     model = WalkModel(prior, first_stage.scales)
+
+    if not model.identified:
+        logger.info("Unidentified Dispersion Posterior, Fitting Concentration Only")
+        return TwoStageFit(first_stage, None, minimum, distances)
+
     return TwoStageFit(
         first_stage, model.posterior(rng, hyper_draws), minimum, distances
     )
