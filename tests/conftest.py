@@ -4,9 +4,8 @@ from pathlib import Path
 import polars as pl
 import pytest
 
-from polarization.data.anes import load_anes
+from polarization.data import anes, gss
 from polarization.data.anes.download import DIGESTS
-from polarization.data.gss import load_gss
 from polarization.data.gss.download import REQUIRED_COLUMNS
 from polarization.data.simulated import CLUSTERED, SimulationConfig, simulate
 from polarization.data.survey import Survey
@@ -43,7 +42,7 @@ def gss_panel() -> Survey:
         pytest.skip("GSS Column Extract Is Not Cached")
 
     assert set(REQUIRED_COLUMNS) <= pl.read_parquet_schema(extract).keys()
-    return load_gss(cache).balanced(1988, 2018)
+    return gss.load(cache).balanced(1988, 2018)
 
 
 @pytest.fixture(scope="session")
@@ -54,7 +53,7 @@ def anes_cross_sections() -> Survey:
     if not all((cache / name).is_file() for name in DIGESTS):
         pytest.skip("ANES Subsets Are Not Cached")
 
-    return load_anes(cache)
+    return anes.load(cache)
 
 
 @pytest.fixture(scope="session")
