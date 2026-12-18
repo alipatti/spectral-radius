@@ -9,28 +9,23 @@ the tables for both sources with
 
 from dataclasses import replace
 from functools import cache
-from pathlib import Path
 
 import numpy as np
 import polars as pl
 import pytest
 
 from polarization.cache import cached_fit
-from polarization.data.anes.download import DIGESTS
 from polarization.data.survey import Survey
 from polarization.estimators.correction import Correction
 from polarization.estimators.groups import fit_groups
 from polarization.estimators.two_stage import TwoStageFit
 from polarization.reporting import estimand_draws, group_draws
-from polarization.sources import Source, load_source
+from polarization.sources import resolve
 from polarization.specification import prepare
 
 pytestmark = pytest.mark.slow
 
-CACHED: dict[Source, list[Path]] = {
-    "gss": [Path("data/gss/gss7224_r3a_opinions.parquet")],
-    "anes": [Path("data/anes") / name for name in DIGESTS],
-}
+SAMPLES = ("gss", "anes")
 DRAWS = 4000
 SHUFFLES = 19
 
@@ -56,12 +51,17 @@ NULL_BAND = (-0.35, 0.35)
 
 
 @cache
-def summaries(source: Source, correction: Correction) -> pl.DataFrame:
+def summaries(source: str, correction: Correction) -> pl.DataFrame:
     """Fit One Source Under One Correction and Summarize Each Estimand-Year."""
-    sample = load_source(source)
-    survey, spec = sample.survey, sample.baseline
+    sample = resolve(source)
+    survey, spec = sample.load(), sample.baseline
     rng = np.random.default_rng(1988)
-    fit, groups = cached_fit(source, survey, replace(spec, correction=correction), rng)
+    fit, groups = cached_fit(
+        sample.name,
+        survey,
+        replace(spec, correction=correction),
+        rng,
+    )
     draws = pl.concat(
         [
             estimand_draws(fit, rng, DRAWS).with_columns(grouping=pl.lit("all")),
@@ -75,7 +75,7 @@ def summaries(source: Source, correction: Correction) -> pl.DataFrame:
     )
 
 
-def agreement(source: Source) -> pl.DataFrame:
+def agreement(source: str) -> pl.DataFrame:
     """Standardize the Jackknife's Medians Against the Default's by Year.
 
     Years whose value normalization fixes, such as the base year's trace and
@@ -96,7 +96,7 @@ def agreement(source: Source) -> pl.DataFrame:
     )
 
 
-def agreement_table(source: Source) -> pl.DataFrame:
+def agreement_table(source: str) -> pl.DataFrame:
     z = pl.col("z")
     return (
         agreement(source)
@@ -112,15 +112,20 @@ def agreement_table(source: Source) -> pl.DataFrame:
 
 
 @cache
-def headline(source: Source) -> tuple[TwoStageFit, Survey]:
+def headline(source: str) -> tuple[TwoStageFit, Survey]:
     """Fit the Default Correction and Prepare the Survey Its Groups Use."""
-    sample = load_source(source)
-    survey, spec = sample.survey, sample.baseline
-    fit, _ = cached_fit(source, survey, spec, np.random.default_rng(1988))
+    sample = resolve(source)
+    survey, spec = sample.load(), sample.baseline
+    fit, _ = cached_fit(
+        sample.name,
+        survey,
+        spec,
+        np.random.default_rng(1988),
+    )
     return fit, prepare(survey, spec)
 
 
-def between_share(source: Source, seed: int | None) -> tuple[float, float]:
+def between_share(source: str, seed: int | None) -> tuple[float, float]:
     """Average the Party Between Share and Its SD Over Years, Shuffled by Seed.
 
     Shuffling party labels within each year breaks any link between party and
@@ -145,28 +150,27 @@ def between_share(source: Source, seed: int | None) -> tuple[float, float]:
 
 
 @cache
-def null(source: Source) -> tuple[float, np.ndarray, float]:
+def null(source: str) -> tuple[float, np.ndarray, float]:
     """Give the Real Between Share, the Shuffled Ones, and the Shuffled SD."""
     shuffled = np.array([between_share(source, seed) for seed in range(SHUFFLES)])
     return between_share(source, None)[0], shuffled[:, 0], shuffled[:, 1].mean()
 
 
-@pytest.fixture(params=list(CACHED))
-def source(request: pytest.FixtureRequest) -> Source:
-    if not all(path.is_file() for path in CACHED[request.param]):
-        pytest.skip(f"{request.param.upper()} Is Not Cached")
-
+@pytest.fixture(params=SAMPLES)
+def source(request: pytest.FixtureRequest) -> str:
+    """Let Each Panel Fixture Check Its Own Cache."""
+    request.getfixturevalue(f"{request.param}_panel")
     return request.param
 
 
-def test_corrections_agree(source: Source) -> None:
+def test_corrections_agree(source: str) -> None:
     """Keep the Jackknife Within Tolerance of the Default for Every Estimand."""
     table = agreement_table(source)
     assert (table["mean_abs_z"] <= MEAN_TOLERANCE).all(), table
     assert (table["max_abs_z"] <= MAX_TOLERANCE).all(), table
 
 
-def test_shuffled_party_has_no_between_share(source: Source) -> None:
+def test_shuffled_party_has_no_between_share(source: str) -> None:
     """Keep the Shuffled Between Share Near Zero, Far Below the Real One.
 
     The shuffles share the first stage, so they barely differ from each other,
@@ -183,7 +187,7 @@ if __name__ == "__main__":
     pl.Config.set_tbl_rows(-1)
     pl.Config.set_float_precision(3)
 
-    for name in CACHED:
+    for name in SAMPLES:
         real, shuffled, sd = null(name)
         p_value = (1 + (shuffled >= real).sum()) / (1 + SHUFFLES)
         print(name, agreement_table(name), sep="\n")

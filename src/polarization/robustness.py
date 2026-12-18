@@ -8,6 +8,7 @@ common random numbers.
 
 from collections.abc import Sequence
 from dataclasses import replace
+from typing import Literal
 
 import numpy as np
 import polars as pl
@@ -17,6 +18,8 @@ from polarization.diagnostics import rejected
 from polarization.diagnostics.invariance import invariance_checks
 from polarization.reporting import estimand_draws
 from polarization.specification import Spec, fit, prepare
+
+type Check = Literal["invariance", "correction", "scale", "link"]
 
 
 def run(
@@ -99,18 +102,6 @@ def scale_specs(survey: Survey, baseline: Spec) -> list[Spec]:
         return tuple(items.filter(condition)["item"].unique().sort())
 
     specs = []
-    drop = names(pl.col("item").is_in(["homosex", "premarsx"]))
-
-    if drop:
-        specs.append(
-            replace(
-                baseline,
-                name="drop_sex",
-                label="Drop " + " and ".join(f"`{item}`" for item in drop),
-                drop=baseline.drop + drop,
-            )
-        )
-
     three, more, binary = names(count == 3), names(count >= 4), names(count == 2)
 
     if three and more:

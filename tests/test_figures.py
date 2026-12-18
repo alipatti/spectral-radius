@@ -1,6 +1,7 @@
 from collections.abc import Iterable
 from pathlib import Path
 
+import numpy as np
 import plotnine as pn
 import polars as pl
 import pytest
@@ -9,6 +10,7 @@ from polarization.figures import (
     FACTORS,
     SHARES,
     TERMS,
+    concentration,
     copula_misfit,
     decomposition,
     robustness,
@@ -39,6 +41,15 @@ def test_summary_figures_render(figure: pn.ggplot, tmp_path: Path) -> None:
     """Render Each Figure of Yearly Summaries."""
     figure.save(tmp_path / "figure.png", dpi=30, verbose=False)
     assert (tmp_path / "figure.png").stat().st_size
+
+
+def test_single_year_concentration() -> None:
+    """Show a Point When a Line Has Only One Year."""
+    summary = _summary(["concentration"]).head(1)
+    axis = concentration(summary).draw().axes[0]
+    assert any(
+        np.array_equal(layer.get_offsets(), [[1, 1]]) for layer in axis.collections
+    )
 
 
 def test_survey_factors() -> None:

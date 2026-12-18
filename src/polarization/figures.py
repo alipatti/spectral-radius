@@ -70,6 +70,14 @@ def _bands(data: pl.DataFrame) -> pn.ggplot:
 
 def concentration(summary: pl.DataFrame) -> pn.ggplot:
     """Plot the Mean Squared Latent Correlation, Including the Diagonal."""
+    if summary.height == 1:
+        return (
+            pn.ggplot(summary, pn.aes("factor(year)", "p50", ymin="p05", ymax="p95"))
+            + pn.geom_pointrange(color=ap.plot.palette()[0])
+            + THEME
+            + pn.theme(figure_size=(6.5, FIGURE_HEIGHT))
+        )
+
     return _bands(summary) + pn.theme(figure_size=(6.5, FIGURE_HEIGHT))
 
 
