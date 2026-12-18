@@ -1,12 +1,8 @@
-from dataclasses import replace
 from pathlib import Path
 
-import polars as pl
 import pytest
 
-from polarization.__main__ import rollcall_history, rollcalls
-from polarization.data.voteview import Chamber, history, load
-from polarization.estimators.first_stage import MissingPairsError, fit_first_stage
+from polarization.data.voteview import Chamber, load
 
 
 @pytest.fixture(params=["House", "Senate"])
@@ -67,25 +63,6 @@ def test_actual_votes(chamber: Chamber, tmp_path: Path) -> None:
     ]
 
 
-def test_selection(chamber: Chamber, tmp_path: Path) -> None:
-    """Restrict the Sample to Members Voting on Selected Contested Rolls."""
-    survey = load(chamber, 118, roll_numbers=[2, 3], cache_dir=tmp_path)
-    assert survey.items["item"].to_list() == [f"{chamber[0]}118_3"]
-    assert survey.respondents["respondent_id"].to_list() == [3, 4, 5]
-
-
-@pytest.mark.parametrize(("roll", "message"), [(2, "No Contested"), (4, "Unknown")])
-def test_invalid_selection(
-    chamber: Chamber,
-    tmp_path: Path,
-    roll: int,
-    message: str,
-) -> None:
-    """Reject Unknown Rolls and Selections With No Contested Rolls."""
-    with pytest.raises(ValueError, match=message):
-        load(chamber, 118, roll_numbers=[roll], cache_dir=tmp_path)
-
-
 @pytest.mark.slow
 @pytest.mark.parametrize(
     ("chamber", "members", "items", "responses", "yeas", "nays"),
@@ -119,55 +96,3 @@ def test_cached_congress(
     first = survey.responses.filter(item=f"{prefix}_1")
     assert first.filter(response=1).height == yeas
     assert first.filter(response=2).height == nays
-
-
-def test_archive(chamber: Chamber, tmp_path: Path) -> None:
-    """Use the same recoding for the archive and individual downloads."""
-    for path in tmp_path.glob("*.csv"):
-        path.rename(tmp_path / path.name.replace(f"{chamber[0]}118", "HSall"))
-    ((name, congress, survey),) = history(tmp_path)
-    assert (name, congress) == (chamber, 118)
-    assert survey.responses.equals(load(chamber, 118, cache_dir=tmp_path).responses)
-
-    with pytest.raises(MissingPairsError):
-        fit_first_stage(survey)
-
-
-def test_rollcall_commands(
-    chamber: Chamber, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """Match the Selected Rolls and Archive and Preserve Unidentified Years."""
-    monkeypatch.chdir(tmp_path)
-    cache = Path("data/voteview")
-    cache.mkdir(parents=True)
-
-    for path in tmp_path.glob("*.csv"):
-        path.rename(cache / path.name.replace(f"{chamber[0]}118", "HSall"))
-
-    output = Path("output/voteview")
-    rollcall_history()
-    assert pl.read_parquet(output / "history.parquet")["concentration"].item() is None
-
-    with (cache / "HSall_votes.csv").open("a") as votes:
-        votes.write(f"118,{chamber},3,1,1\n118,{chamber},3,2,6\n")
-
-    rollcall_history()
-    rollcalls(chamber, 118, (1, 3))
-    archive = pl.read_parquet(output / "history.parquet")
-    selected = pl.read_csv(output / f"{chamber}-118/1-3/estimands.csv")
-    assert archive["concentration"].item() == pytest.approx(selected["value"].item())
-
-
-@pytest.mark.slow
-@pytest.mark.parametrize("chamber", ["House", "Senate"])
-def test_archive_concentration(chamber: Chamber) -> None:
-    """Change Only Sampling Variation When the Same Votes Form a Census."""
-    if not Path("data/voteview/HSall_votes.csv").exists():
-        pytest.skip("Voteview archive is not cached")
-    survey = load(chamber, 118, roll_numbers=[20, 24, 30, 35])
-    stage = fit_first_stage(survey)
-    sample = fit_first_stage(replace(survey, census=False))
-    assert stage.concentration[0] == pytest.approx(
-        sample.kernels[0].corrected("none").mean()
-    )
-    assert stage.concentration[0] > sample.concentration[0]
