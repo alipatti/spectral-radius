@@ -47,6 +47,10 @@ BOUND = 40.0
 MIN_RESPONDENTS = 50
 
 
+class SeparatedGroupError(ValueError):
+    """A Group Answers an Item in One Category, Leaving Its Mean Unbounded."""
+
+
 @dataclass(frozen=True)
 class GroupFit:
     """Store One Year's Group Shares and Standardized Means With Their Influences.
@@ -206,6 +210,12 @@ def _fit_means(
         answered = answers >= 0
         counts = np.zeros((n_groups, design.categories[j]))
         np.add.at(counts, (index[answered], answers[answered]), weights[answered])
+
+        if ((counts > 0).sum(axis=1) == 1).any():
+            raise SeparatedGroupError(
+                f"A Group Answers {item!r} in One Category in {design.year}"
+            )
+
         fit = thresholds[item]
         cuts = fit.a[np.flatnonzero(fit.years == design.year)[0]]
         fits.append(

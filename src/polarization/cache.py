@@ -15,7 +15,11 @@ import numpy as np
 from loguru import logger
 
 from polarization.data.survey import Survey
-from polarization.estimators.groups import GroupFits, fit_groups
+from polarization.estimators.groups import (
+    GroupFits,
+    SeparatedGroupError,
+    fit_groups,
+)
 from polarization.estimators.two_stage import TwoStageFit
 from polarization.specification import Spec, fit, prepare
 
@@ -63,7 +67,7 @@ def cached_fit(
     rng: np.random.Generator,
     cache: Path = CACHE,
 ) -> tuple[TwoStageFit, GroupFits]:
-    """Fit Both Stages and Every Grouping's Means, or Load Them From the Cache.
+    """Fit Both Stages and Every Estimable Grouping's Means, or Load Them From the Cache.
 
     The generator's state after the fit is stored too, so draws that follow
     match a fresh fit's.
@@ -78,10 +82,14 @@ def cached_fit(
 
     result = fit(survey, spec, rng)
     prepared = prepare(survey, spec)
-    groups = {
-        grouping: fit_groups(prepared, result.first_stage, grouping)
-        for grouping in prepared.groupings
-    }
+    groups = {}
+
+    for grouping in prepared.groupings:
+        try:
+            groups[grouping] = fit_groups(prepared, result.first_stage, grouping)
+        except SeparatedGroupError as error:
+            logger.warning(f"Skipping the {grouping!r} Cut: {error}")
+
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_bytes(pickle.dumps((result, groups, rng.bit_generator.state)))
     return result, groups

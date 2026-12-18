@@ -17,6 +17,7 @@ class TwoStageFit:
     posterior: WalkPosterior | None
     min_eigenvalues: np.ndarray
     projection_distances: np.ndarray
+    """Distance to each year's projected kernel, NaN when no walk needed one."""
 
 
 def nearest_correlation(matrix: np.ndarray) -> np.ndarray:
@@ -48,6 +49,7 @@ def nearest_correlation(matrix: np.ndarray) -> np.ndarray:
 
 
 def project_kernels(kernels: np.ndarray) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """Project Indefinite Kernels and Report Their Least Eigenvalues and Distances."""
     minimum = np.linalg.eigvalsh(kernels)[:, 0]
     projected = kernels.astype(float, copy=True)
     for t in np.flatnonzero(minimum < 0):
@@ -62,13 +64,21 @@ def fit_walk(
     hyper_draws: int = 4096,
 ) -> TwoStageFit:
     """Condition the Scale Walk on a Fitted First Stage."""
-    projected, minimum, distances = project_kernels(
-        np.stack([k.corrected(first_stage.correction) for k in first_stage.kernels])
+    kernels = np.stack(
+        [k.corrected(first_stage.correction) for k in first_stage.kernels]
     )
-    prior = WalkPrior(first_stage.years, projected[:-1])
-    model = WalkModel(prior, first_stage.scales)
+    scales = first_stage.scales
 
-    if not model.identified:
+    # only the walk needs valid kernels, and projecting a wide one is slow
+    if scales.sufficient:
+        projected, minimum, distances = project_kernels(kernels)
+        model = WalkModel(WalkPrior(first_stage.years, projected[:-1]), scales)
+    else:
+        minimum = np.linalg.eigvalsh(kernels)[:, 0]
+        distances = np.full(len(kernels), np.nan)
+        model = None
+
+    if model is None or not model.identified:
         logger.info("Unidentified Dispersion Posterior, Fitting Concentration Only")
         return TwoStageFit(first_stage, None, minimum, distances)
 

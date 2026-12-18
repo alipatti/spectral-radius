@@ -114,7 +114,7 @@ def _fit(sample: Sample, correction: Correction | None = None) -> None:
             series=sample.series,
             correction=spec.correction,
             scale_model=result.posterior is not None,
-            groupings=prepared.groupings,
+            groupings=list(groups),
         )
         (directory / "fit.json").write_text(json.dumps(asdict(manifest), indent=2))
 

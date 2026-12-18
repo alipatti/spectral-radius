@@ -139,6 +139,11 @@ class ScaleObservations:
     item_index: np.ndarray
     covariance: np.ndarray
 
+    @property
+    def sufficient(self) -> bool:
+        """Check the Counts a Proper Dispersion Posterior Needs Before Any Kernel."""
+        return self.values.size >= 4 and np.unique(self.year_index).size >= 3
+
 
 class WalkModel:
     """Condition the Walk on Arbitrarily Ordered First-Stage Observations."""
@@ -156,6 +161,7 @@ class WalkModel:
         )
 
         self.prior = prior
+        self._sufficient = scales.sufficient
         self._indices = (year_index - 1, item_index)
         self._base, self._common = prior._components(self._indices, self._indices)
         self._sampling = scales.covariance
@@ -213,9 +219,7 @@ class WalkModel:
     @cached_property
     def identified(self) -> bool:
         """Check Whether the Dispersion Posterior Is Proper."""
-        elapsed, observed = self._data.T
-
-        if observed.size < 4 or np.unique(elapsed).size < 3:
+        if not self._sufficient:
             return False
 
         values, shocks, _ = self._contrasts

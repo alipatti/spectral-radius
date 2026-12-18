@@ -7,7 +7,7 @@ import pytest
 from polarization.data.survey import Survey
 from polarization.estimators.correction import Correction
 from polarization.estimators.first_stage import FirstStage, fit_first_stage
-from polarization.estimators.groups import fit_groups
+from polarization.estimators.groups import SeparatedGroupError, fit_groups
 from polarization.estimators.two_stage import fit_two_stage
 
 
@@ -39,6 +39,24 @@ def test_census_groups(simulated_survey: Survey) -> None:
     for group in fit_groups(survey, stage, "party"):
         assert group.share_influences.size == group.influences.size == 0
         np.testing.assert_array_equal(group.covariance, 0)
+
+
+def test_separated_group(simulated_survey: Survey, first_stage: FirstStage) -> None:
+    """Reject a Cut Whose Group Answers an Item in One Category."""
+    keys = ["year", "respondent_id"]
+    first = simulated_survey.responses.filter(item="c", response=1)
+    groups = simulated_survey.groups.join(
+        first.select(*keys, agrees=True), on=keys, how="left"
+    ).select(
+        *keys,
+        "grouping",
+        group=pl.when("agrees")
+        .then(pl.lit("Democrat"))
+        .otherwise(pl.lit("Republican")),
+    )
+
+    with pytest.raises(SeparatedGroupError, match="'c'"):
+        fit_groups(replace(simulated_survey, groups=groups), first_stage, "party")
 
 
 @pytest.mark.parametrize(
