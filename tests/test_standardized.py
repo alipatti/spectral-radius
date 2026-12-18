@@ -90,8 +90,8 @@ def test_unidentified_scales(binary_panel: Survey, simulated_survey: Survey) -> 
     report = estimand_quantiles(fit, rng, 128)
     assert report.drop_nulls("p50")["estimand"].unique().to_list() == ["concentration"]
     latent = LatentFit.from_fit(fit, binary_panel, {}, rng)
-    assert np.isfinite(latent.correlation(2018, fit.first_stage.items)).all()
-    assert np.isnan(latent.covariance(2018, fit.first_stage.items)).all()
+    assert np.isfinite(latent.correlation(2018, fit.first_stage.kernels[0].items)).all()
+    assert np.isnan(latent.covariance(2018, fit.first_stage.kernels[0].items)).all()
 
 
 def test_latent_without_groups(simulated_survey: Survey) -> None:

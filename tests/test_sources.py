@@ -1,32 +1,30 @@
 import json
-import math
 from pathlib import Path
 
-import polars as pl
 import pytest
 
-from polarization.__main__ import _fit, _series_summaries, figures, other_surveys
+from polarization.__main__ import _fit, figures, other_surveys
 from polarization.data.simulated import SimulationConfig, simulate
 from polarization.sources import PAPER, Sample, resolve
 
 
 @pytest.mark.parametrize(
-    ("args", "name", "series"),
+    ("args", "name", "label"),
     [
         (("gss",), "gss", "GSS"),
         (("anes",), "anes", "ANES"),
         (("ces",), "ces", "CES"),
         (("ess", " de "), "ess-DE", "ESS (Germany)"),
         (("ess", "GB"), "ess-GB", "ESS (GB)"),
-        (("voteview", "House", "118"), "voteview-House-118", "House"),
-        (("voteview", "Senate", "001"), "voteview-Senate-1", "Senate"),
+        (("voteview", "House", "101", "118"), "voteview-House-101-118", "House"),
+        (("voteview", "Senate", "001", "1"), "voteview-Senate-1-1", "Senate"),
     ],
 )
-def test_resolve(args: tuple[str, ...], name: str, series: str) -> None:
+def test_resolve(args: tuple[str, ...], name: str, label: str) -> None:
     """Name a Sample Without Loading Its Survey."""
     sample = resolve(*args)
     assert sample.name == name
-    assert sample.series == series
+    assert sample.label == label
     assert callable(sample.load)
 
 
@@ -45,10 +43,11 @@ def test_resolve(args: tuple[str, ...], name: str, series: str) -> None:
         ("voteview",),
         ("voteview", "House"),
         ("voteview", "House", "118", "1"),
-        ("voteview", "Both", "118"),
-        ("voteview", "House", "0"),
-        ("voteview", "House", "-1"),
-        ("voteview", "Senate", "abc"),
+        ("voteview", "House", "118"),
+        ("voteview", "Both", "101", "118"),
+        ("voteview", "House", "0", "118"),
+        ("voteview", "House", "-1", "118"),
+        ("voteview", "Senate", "abc", "118"),
     ],
 )
 def test_invalid_arguments(args: tuple[str, ...]) -> None:
@@ -93,7 +92,6 @@ def test_manifest(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     sample = Sample(
         name="sample-with-hyphens",
         label="Sample",
-        series="Series",
         load=lambda: survey,
     )
     directory = Path("output") / sample.name
@@ -102,7 +100,6 @@ def test_manifest(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     assert json.loads((directory / "fit.json").read_text()) == {
         "name": sample.name,
         "label": sample.label,
-        "series": sample.series,
         "correction": "iterated",
         "scale_model": False,
         "groupings": survey.groupings,
@@ -121,29 +118,18 @@ def test_manifest(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     ]
 
 
-def test_paper_series(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    """Combine One-Year Samples Into Complete Series."""
-    monkeypatch.chdir(tmp_path)
-    assert len({sample.name for sample in PAPER}) == 40
-
-    for index, sample in enumerate(PAPER, 1):
-        directory = Path("output") / sample.name
-        directory.mkdir(parents=True)
-        pl.DataFrame(
-            {
-                "year": 1980 + index,
-                "draw": 0,
-                "estimand": ["trace", "concentration", "reinforcement"],
-                "value": [None, index / 100, None],
-            }
-        ).write_parquet(directory / "draws.parquet")
-
-    summaries = _series_summaries()
-    assert list(summaries) == ["GSS", "ANES", "CES", "ESS (Germany)", "House", "Senate"]
-
-    for chamber in ("House", "Senate"):
-        series = summaries[chamber].filter(estimand="concentration")
-        assert series.height == 18
-        first = series["year"][0] - 1980
-        assert series["p50"][0] == 0
-        assert series["p50"][-1] == pytest.approx(math.log((first + 17) / first))
+def test_paper_samples() -> None:
+    """Use One Sample per Row of the Cross-Survey Figure."""
+    assert [sample.label for sample in PAPER] == [
+        "GSS",
+        "ANES",
+        "CES",
+        "ESS (Germany)",
+        "House",
+        "Senate",
+    ]
+    assert [sample.name for sample in PAPER[-2:]] == [
+        "voteview-House-101-118",
+        "voteview-Senate-101-118",
+    ]
+    assert all(not sample.baseline.balanced for sample in PAPER[-2:])

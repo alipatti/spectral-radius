@@ -196,7 +196,7 @@ def test_sandwich_matches_cluster_perturbations(
     # every post-base log variance subtracts its own log width from the same base width
     expected = annual_variance[0] + np.diag(annual_variance[1:])
     indices = np.flatnonzero(
-        first_stage.scales.item_index == first_stage.items.index("a")
+        first_stage.scales.item_index == first_stage.kernels[0].items.index("a")
     )
     np.testing.assert_allclose(
         first_stage.scales.covariance[np.ix_(indices, indices)], expected, rtol=1e-7

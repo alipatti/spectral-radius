@@ -1,6 +1,5 @@
 import json
-from collections import defaultdict
-from dataclasses import asdict, dataclass, replace
+from dataclasses import asdict, dataclass, fields, replace
 from pathlib import Path
 from typing import Annotated
 
@@ -14,7 +13,6 @@ from polarization.cache import cached_fit
 from polarization.diagnostics.copula import copula_checks
 from polarization.ellipses import items, panels
 from polarization.estimators.correction import Correction
-from polarization.estimators.first_stage import MissingPairsError
 from polarization.figures import (
     concentration,
     copula_misfit,
@@ -58,7 +56,6 @@ app = App(help="Fit the latent covariance model and its robustness checks.")
 class Manifest:
     name: str
     label: str
-    series: str
     correction: Correction
     scale_model: bool
     groupings: list[str]
@@ -91,14 +88,15 @@ def _fit(sample: Sample, correction: Correction | None = None) -> None:
 
     if result.posterior is None:
         hyperparameters.unlink(missing_ok=True)
-        group_path.unlink(missing_ok=True)
     else:
         hyperparameter_summary(result.posterior.hyperparameters).write_csv(
             hyperparameters
         )
 
-        if groups:
-            group_draws(result, groups, rng).write_parquet(group_path)
+    if result.posterior is not None and groups:
+        group_draws(result, groups, rng).write_parquet(group_path)
+    else:
+        group_path.unlink(missing_ok=True)
 
     LatentFit.from_fit(
         result,
@@ -111,7 +109,6 @@ def _fit(sample: Sample, correction: Correction | None = None) -> None:
         manifest = Manifest(
             name=sample.name,
             label=sample.label,
-            series=sample.series,
             correction=spec.correction,
             scale_model=result.posterior is not None,
             groupings=list(groups),
@@ -127,12 +124,9 @@ def fit(source: str, *args: str, correction: Correction | None = None) -> None:
 
 @app.command
 def fit_paper() -> None:
-    """Fit Each Paper Sample With Complete Pair Coverage."""
+    """Fit Each Paper Sample."""
     for sample in PAPER:
-        try:
-            _fit(sample)
-        except MissingPairsError as error:
-            logger.warning("Skipping {}. {}", sample.name, error)
+        _fit(sample)
 
 
 @app.command
@@ -187,28 +181,19 @@ def _missing_draws() -> list[str]:
     ]
 
 
-def _series_summaries() -> dict[str, pl.DataFrame]:
-    """Measure Growth From Each Series' First Year Across All Its Samples."""
-    series = defaultdict(list)
-
-    for sample in PAPER:
-        series[sample.series].append(OUTPUT / sample.name / "draws.parquet")
-
-    return {
-        label: yearly_summary(decompose(pl.read_parquet(paths)))
-        for label, paths in series.items()
-    }
-
-
 @app.command
 def other_surveys() -> None:
     """Compare the Headline Norm Factors Across All Paper Samples."""
     if missing := _missing_draws():
         raise FileNotFoundError(f"Missing Draws for {', '.join(missing)}")
 
-    ap.plot.save_figure(
-        survey_factors(_series_summaries()), "other-surveys", OUTPUT / "figures"
-    )
+    summaries = {
+        sample.label: yearly_summary(
+            decompose(pl.read_parquet(OUTPUT / sample.name / "draws.parquet"))
+        )
+        for sample in PAPER
+    }
+    ap.plot.save_figure(survey_factors(summaries), "other-surveys", OUTPUT / "figures")
 
 
 def _ellipses(sample: Sample) -> None:
@@ -238,13 +223,15 @@ def figures() -> None:
     illustrations = {s.name: s for s in PAPER if s.ellipses}
 
     for path in sorted(OUTPUT.glob("*/fit.json")):
-        manifest = Manifest(**json.loads(path.read_text()))
+        data = json.loads(path.read_text())
+        manifest = Manifest(
+            **{field.name: data[field.name] for field in fields(Manifest)}
+        )
         name = manifest.name
         directory = path.parent
         logger.info(
-            "Drawing {} ({} series, {} correction)",
+            "Drawing {} ({} correction)",
             manifest.label,
-            manifest.series,
             manifest.correction,
         )
         draws = pl.read_parquet(directory / "draws.parquet")

@@ -51,6 +51,7 @@ def _symmetric(
     diagonal: float | None = None,
 ) -> np.ndarray:
     """Fill a Symmetric Matrix Over `items` From a Table of Item Pairs."""
+    pairs = pairs.filter(pl.col("item_a").is_in(items), pl.col("item_b").is_in(items))
     entries = {frozenset((item,)): diagonal for item in items} if diagonal else {}
     entries |= {
         frozenset(pair): entry
@@ -91,7 +92,7 @@ class LatentFit:
             cut_table(stage.thresholds),
             scale_table(stage.thresholds),
             pairwise_margins(survey),
-            group_means_table(groups, stage.items),
+            group_means_table(stage, groups),
             between_table(stage, groups, rng),
             survey.items.sort("year")
             .unique("item", keep="last")
@@ -172,7 +173,10 @@ class LatentFit:
     def thresholds(self, item: str) -> np.ndarray:
         """Cuts in Base-Year Units, the Same in Every Year."""
         return (
-            self.cuts.filter(year=self.years[0], item=item).sort("cut")["a"].to_numpy()
+            self.cuts.filter(item=item)
+            .filter(pl.col("year") == pl.col("year").min())
+            .sort("cut")["a"]
+            .to_numpy()
         )
 
     def table(self, year: int, items: tuple[str, str]) -> pl.DataFrame:

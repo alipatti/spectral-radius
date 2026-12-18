@@ -72,7 +72,7 @@ def test_scale_split_matches_draws(first_stage: FirstStage) -> None:
     size = 100
     report = estimand_quantiles(fit, np.random.default_rng(2), size)
     draws = estimand_draws(fit, np.random.default_rng(2), size)
-    assert first_stage.items == ("a", "b", "c")
+    assert first_stage.kernels[0].items == ("a", "b", "c")
 
     for year in first_stage.years:
         values = {

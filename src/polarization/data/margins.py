@@ -28,21 +28,18 @@ def pairwise_margins(survey: Survey) -> pl.DataFrame:
         left, right = (
             np.searchsorted(design.offsets[1:], c, side="right") for c in (a, b)
         )
+        items = pl.Series(design.items, dtype=pl.String)
         results.append(
             pl.DataFrame(
                 {
                     "year": np.full(len(a), design.year, dtype=np.int64),
-                    "item_a": design.items[left].tolist(),
-                    "item_b": design.items[right].tolist(),
+                    "item_a": items.gather(left),
+                    "item_b": items.gather(right),
                     "response_a": a - design.offsets[left] + 1,
                     "response_b": b - design.offsets[right] + 1,
                     "weight": weighted[a, b],
                 },
                 schema=schema,
-            )
+            ).sort(list(schema)[1:-1])
         )
-    return (
-        pl.concat(results).sort(list(schema)[:-1])
-        if results
-        else pl.DataFrame(schema=schema)
-    )
+    return pl.concat(results) if results else pl.DataFrame(schema=schema)

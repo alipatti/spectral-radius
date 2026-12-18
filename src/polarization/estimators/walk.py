@@ -138,11 +138,16 @@ class ScaleObservations:
     year_index: np.ndarray
     item_index: np.ndarray
     covariance: np.ndarray
+    common_items: bool = True
 
     @property
     def sufficient(self) -> bool:
-        """Check the Counts a Proper Dispersion Posterior Needs Before Any Kernel."""
-        return self.values.size >= 4 and np.unique(self.year_index).size >= 3
+        """Require Common Item Coordinates and Enough Post-Base Observations."""
+        return (
+            self.common_items
+            and self.values.size >= 4
+            and np.unique(self.year_index).size >= 3
+        )
 
 
 class WalkModel:

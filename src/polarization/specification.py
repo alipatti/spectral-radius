@@ -30,7 +30,9 @@ class Spec:
     """Display name for legends and tables, in typst markup."""
     start: int | None = None
     end: int | None = None
-    """Inclusive window of the balanced panel, open-ended when None."""
+    """Inclusive window of the survey, open-ended when None."""
+    balanced: bool = True
+    """Keep only items fielded in every year of the window."""
     drop: tuple[str, ...] = ()
     """Items removed from the survey."""
     free: tuple[str, ...] = ()
@@ -48,7 +50,8 @@ BASELINE = Spec()
 
 def prepare(survey: Survey, spec: Spec) -> Survey:
     """Restrict a Survey to the Spec's Window and Items."""
-    panel = survey.balanced(spec.start, spec.end)
+    select = survey.balanced if spec.balanced else survey.window
+    panel = select(spec.start, spec.end)
     return panel.without(spec.drop) if spec.drop else panel
 
 

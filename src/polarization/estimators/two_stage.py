@@ -64,18 +64,16 @@ def fit_walk(
     hyper_draws: int = 4096,
 ) -> TwoStageFit:
     """Condition the Scale Walk on a Fitted First Stage."""
-    kernels = np.stack(
-        [k.corrected(first_stage.correction) for k in first_stage.kernels]
-    )
+    kernels = (k.corrected(first_stage.correction) for k in first_stage.kernels)
     scales = first_stage.scales
 
     # only the walk needs valid kernels, and projecting a wide one is slow
     if scales.sufficient:
-        projected, minimum, distances = project_kernels(kernels)
+        projected, minimum, distances = project_kernels(np.stack(list(kernels)))
         model = WalkModel(WalkPrior(first_stage.years, projected[:-1]), scales)
     else:
-        minimum = np.linalg.eigvalsh(kernels)[:, 0]
-        distances = np.full(len(kernels), np.nan)
+        minimum = np.array([np.linalg.eigvalsh(kernel)[0] for kernel in kernels])
+        distances = np.full_like(minimum, np.nan)
         model = None
 
     if model is None or not model.identified:
@@ -94,7 +92,7 @@ def fit_two_stage(
     hyper_draws: int = 4096,
     correction: Correction = "iterated",
 ) -> TwoStageFit:
-    """Fit the Two-Stage Estimator to a Balanced Survey."""
+    """Fit the Two-Stage Estimator to a Survey."""
     return fit_walk(
         fit_first_stage(survey, correction=correction),
         rng,

@@ -141,7 +141,11 @@ def _occupied_pairs(
     tables = weighted[left, :, right]
     pairs = np.flatnonzero(tables.any(axis=(1, 2)))
     tables, a, b = tables[pairs], cuts[left[pairs]], cuts[right[pairs]]
-    rho = _fit_batch(tables, a, b)
+    # bound the likelihood grid and solver workspace per worker
+    rho = np.empty(len(pairs))
+    for start in range(0, len(pairs), 32768):
+        batch = slice(start, start + 32768)
+        rho[batch] = _fit_batch(tables[batch], a[batch], b[batch])
 
     if not np.isfinite(rho).all():
         invalid = [

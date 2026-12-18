@@ -1,4 +1,4 @@
-from collections.abc import Collection, Mapping
+from collections.abc import Collection, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from typing import Self
 
@@ -155,10 +155,34 @@ class Survey:
         ):
             raise ValueError("Cut Misses Respondents in a Year")
 
+    @classmethod
+    def stack(cls, surveys: Sequence[Self]) -> Self:
+        """Combine Surveys From Disjoint Years With the Same Sampling Design."""
+        (census,) = {survey.census for survey in surveys}
+        return cls(
+            pl.concat([survey.respondents for survey in surveys]),
+            pl.concat([survey.items for survey in surveys]),
+            pl.concat([survey.responses for survey in surveys]),
+            pl.concat([survey.groups for survey in surveys]),
+            census=census,
+        )
+
     def balanced(
         self, start_year: int | None = None, end_year: int | None = None
     ) -> Self:
         """Keep Items Fielded in Every Survey Year in the Inclusive Window."""
+        survey = self.window(start_year, end_year)
+        years = pl.concat([survey.respondents["year"], survey.items["year"]])
+        incomplete = survey.items.filter(pl.len().over("item") != years.n_unique())
+        return survey.without(incomplete["item"].unique().to_list())
+
+    def window(
+        self, start_year: int | None = None, end_year: int | None = None
+    ) -> Self:
+        """Keep All Item-Years in the Inclusive Window."""
+        if start_year is None and end_year is None:
+            return self
+
         window = pl.lit(True)
 
         if start_year is not None:
@@ -167,21 +191,11 @@ class Survey:
         if end_year is not None:
             window &= pl.col("year") <= end_year
 
-        respondents = self.respondents.filter(window)
-        items = self.items.filter(window)
-        years = pl.concat([respondents["year"].unique(), items["year"].unique()])
-        items = items.filter(pl.len().over("item") == years.n_unique())
-        responses = self.responses.filter(window).join(
-            items.select("year", "item"),
-            on=["year", "item"],
-            how="semi",
-            validate="m:m",
-        )
         return replace(
             self,
-            respondents=respondents,
-            items=items,
-            responses=responses,
+            respondents=self.respondents.filter(window),
+            items=self.items.filter(window),
+            responses=self.responses.filter(window),
             groups=self.groups.filter(window),
         )
 

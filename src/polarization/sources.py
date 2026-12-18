@@ -21,7 +21,6 @@ from polarization.specification import BASELINE, Spec
 class Sample:
     name: str
     label: str
-    series: str
     load: Callable[[], Survey]
     baseline: Spec = BASELINE
     extra_specs: Mapping[Check, tuple[Spec, ...]] = field(default_factory=dict)
@@ -50,7 +49,6 @@ def _gss() -> Sample:
     return Sample(
         name="gss",
         label="GSS",
-        series="GSS",
         load=gss.load,
         baseline=baseline,
         extra_specs={"scale": (drop_sex,)},
@@ -90,26 +88,27 @@ def _ess(*args: str) -> Sample:
     return Sample(
         name=f"ess-{code}",
         label=label,
-        series=label,
         load=partial(ess.load, code),
     )
 
 
 def _voteview(*args: str) -> Sample:
-    if len(args) != 2:
-        raise ValueError("Voteview Requires a Chamber and a Congress Number")
+    if len(args) != 3:
+        raise ValueError("Voteview Requires a Chamber and First and Last Congresses")
 
-    chamber, number = args
+    chamber, start, end = args
 
-    if chamber not in ("House", "Senate") or not number.isdecimal() or int(number) < 1:
-        raise ValueError("Expected House or Senate and a Positive Congress Number")
+    if chamber not in ("House", "Senate") or not (
+        start.isdecimal() and end.isdecimal() and 1 <= int(start) <= int(end)
+    ):
+        raise ValueError("Expected House or Senate and a Positive Congress Range")
 
-    congress = int(number)
+    first, last = int(start), int(end)
     return Sample(
-        name=f"voteview-{chamber}-{congress}",
-        label=f"{chamber} (Congress {congress})",
-        series=chamber,
-        load=partial(voteview.load, chamber, congress),
+        name=f"voteview-{chamber}-{first}-{last}",
+        label=chamber,
+        load=partial(voteview.load, chamber, range(first, last + 1)),
+        baseline=Spec(balanced=False),
     )
 
 
@@ -120,7 +119,6 @@ SOURCES: dict[str, Callable[..., Sample]] = {
         Sample(
             name="anes",
             label="ANES",
-            series="ANES",
             load=anes.load,
             baseline=Spec(start=2004),
         ),
@@ -130,7 +128,6 @@ SOURCES: dict[str, Callable[..., Sample]] = {
         Sample(
             name="ces",
             label="CES",
-            series="CES",
             # the 2018 environmental battery ran after the election
             load=partial(ces.load, post_years=(2018,)),
             baseline=Spec(start=2014, end=2024),
@@ -154,9 +151,6 @@ PAPER = (
     resolve("anes"),
     resolve("ces"),
     resolve("ess", "DE"),
-    *(
-        resolve("voteview", chamber, str(congress))
-        for chamber in ("House", "Senate")
-        for congress in range(101, 119)
-    ),
+    resolve("voteview", "House", "101", "118"),
+    resolve("voteview", "Senate", "101", "118"),
 )

@@ -87,7 +87,6 @@ def _year_draws(
     log_scales: np.ndarray,
     kernel: KernelFit,
     stage: FirstStage,
-    identifying: np.ndarray,
     rng: np.random.Generator,
 ) -> dict[str, np.ndarray]:
     """Draw Every Covariance Functional in One Year, Corrected for Bias.
@@ -98,7 +97,7 @@ def _year_draws(
     statistic = partial(
         kernel_statistics,
         upper=(kernel.left, kernel.right),
-        identifying=identifying,
+        identifying=np.isin(np.arange(kernel.n_items), stage.scales.item_index),
         median_scales=np.exp(np.median(log_scales, axis=0)),
     )
     draws = corrected_draws(
@@ -131,7 +130,6 @@ def estimand_draws(
     stage = fit.first_stage
 
     paths = fit.posterior.draw(rng, size) if fit.posterior else None
-    identifying = np.isin(np.arange(len(stage.items)), stage.scales.item_index)
     frames = [
         pl.DataFrame(
             {
@@ -146,7 +144,7 @@ def estimand_draws(
             zip(stage.years.tolist(), stage.kernels, strict=True)
         )
         for name, value in (
-            _year_draws(paths[:, t], kernel, stage, identifying, rng)
+            _year_draws(paths[:, t], kernel, stage, rng)
             if paths is not None
             else _unscaled_draws(kernel, stage, rng, size)
         ).items()
@@ -184,27 +182,35 @@ def variance_draws(
 ) -> pl.DataFrame:
     """Draw Each Item's Log Variance by Year in Long Form."""
     stage = fit.first_stage
-    years, items = np.meshgrid(stage.years, stage.items, indexing="ij")
-    return pl.DataFrame(
-        {
-            "year": np.tile(years.ravel(), size),
-            "item": np.tile(items.ravel(), size),
-            "draw": np.repeat(np.arange(size), years.size),
-            "value": fit.posterior.draw(rng, size).ravel() if fit.posterior else None,
-        },
-        schema_overrides={"year": pl.Int64, "value": pl.Float64},
+    keys = pl.DataFrame(
+        [
+            (year, item)
+            for year, kernel in zip(stage.years, stage.kernels, strict=True)
+            for item in kernel.items
+        ],
+        schema=_ITEM_KEY,
+        orient="row",
+    )
+    # a single null per item-year suffices for every unidentified quantile
+    values = (
+        fit.posterior.draw(rng, size)
+        if fit.posterior
+        else np.full((1, keys.height), np.nan)
+    )
+    return pl.concat([keys] * len(values)).with_columns(
+        pl.Series("draw", np.repeat(np.arange(len(values)), keys.height)),
+        pl.Series("value", values.ravel(), nan_to_null=True),
     )
 
 
 def correlation_table(stage: FirstStage) -> pl.DataFrame:
     """List Each Year's Signed Pair Correlations Under Item Names."""
-    items = np.array(stage.items)
     return pl.concat(
         pl.DataFrame(
             {
                 "year": year,
-                "item_a": items[kernel.left],
-                "item_b": items[kernel.right],
+                "item_a": pl.Series(kernel.items).gather(kernel.left),
+                "item_b": pl.Series(kernel.items).gather(kernel.right),
                 "rho": kernel.rho,
             },
             schema_overrides={"year": pl.Int64},
@@ -288,7 +294,16 @@ def group_draws(
             stage.coefficients,
         ).items()
     ]
-    return pl.concat(frames)
+    empty = pl.DataFrame(
+        schema={
+            "grouping": pl.String,
+            "year": pl.Int64,
+            "estimand": pl.String,
+            "draw": pl.Int64,
+            "value": pl.Float64,
+        }
+    )
+    return pl.concat([empty, *frames])
 
 
 def between_table(
@@ -313,10 +328,9 @@ def between_table(
             }
         )
 
-    items = np.array(stage.items)
-    upper = np.triu_indices(len(items))
-
-    def table(grouping: str, fit: GroupFit) -> pl.DataFrame:
+    def table(grouping: str, fit: GroupFit, kernel: KernelFit) -> pl.DataFrame:
+        items = np.array(kernel.items)
+        upper = np.triu_indices(kernel.n_items)
         between = corrected(
             lambda shares, means: {"between": fit.between(shares, means)},
             fit.estimates,
@@ -336,13 +350,15 @@ def between_table(
         )
 
     return pl.concat(
-        table(grouping, fit) for grouping, fits in groups.items() for fit in fits
+        table(grouping, fit, kernel)
+        for grouping, fits in groups.items()
+        for fit, kernel in zip(fits, stage.kernels, strict=True)
     )
 
 
 def group_means_table(
+    stage: FirstStage,
     groups: GroupFits,
-    items: tuple[str, ...],
 ) -> pl.DataFrame:
     """List Every Group's Standardized Mean by Item, Small Groups Included."""
     return pl.DataFrame(
@@ -359,9 +375,9 @@ def group_means_table(
                 float(np.sqrt(fit.covariance[g, j, g, j])),
             )
             for grouping, fits in groups.items()
-            for fit in fits
+            for fit, kernel in zip(fits, stage.kernels, strict=True)
             for g, group in enumerate(fit.groups)
-            for j, item in enumerate(items)
+            for j, item in enumerate(kernel.items)
         ],
         schema={
             "grouping": pl.String,

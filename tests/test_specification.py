@@ -20,7 +20,7 @@ def test_free_items_lose_scale_observations(simulated_survey: Survey) -> None:
     """Exclude a Freed Item From the Scale Observations but Keep Its Kernel Row."""
     spec = replace(SIMULATED, free=("b",))
     stage = fit_first_stage(prepare(simulated_survey, spec), free_items=spec.free)
-    assert stage.items == ("a", "b", "c")
+    assert stage.kernels[0].items == ("a", "b", "c")
     assert set(stage.scales.item_index) == {0}
     assert stage.kernels[0].corrected(stage.correction).shape == (3, 3)
 

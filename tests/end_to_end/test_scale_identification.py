@@ -49,7 +49,7 @@ def trend_intervals() -> pl.DataFrame:
                 .to_numpy()
                 .reshape(-1, 1024)
             )
-            idx = [truth.items.index(name) for name in fit.first_stage.items]
+            idx = [truth.items.index(name) for name in fit.first_stage.kernels[0].items]
             actual = [
                 squared_norm(np.exp(truth.s[t, idx]), truth.R[t][np.ix_(idx, idx)] ** 2)
                 for t in (0, -1)

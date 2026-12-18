@@ -59,30 +59,16 @@ def test_separated_group(simulated_survey: Survey, first_stage: FirstStage) -> N
         fit_groups(replace(simulated_survey, groups=groups), first_stage, "party")
 
 
-@pytest.mark.parametrize(
-    ("remove_item", "message"),
-    [
-        (True, r"1 Missing Item-Year Keys.*\(2002, 'b'\)"),
-        (False, r"1 Pairs Without Joint Respondents.*\(2002, 'a', 'b'\)"),
-    ],
-)
-def test_incomplete_survey(
-    simulated_survey: Survey, remove_item: bool, message: str
-) -> None:
-    """Identify the Missing Item-Year or Joint Sample Before Fitting the Walk."""
+def test_missing_pair(simulated_survey: Survey) -> None:
+    """Identify the Missing Joint Sample Before Fitting the Walk."""
     survey = simulated_survey
     outside = pl.col("year") != 2002
     item = pl.col("item")
-    items = survey.items
+    first_half = pl.col("respondent_id") < 200
+    keep = outside | (item == "c") | ((item == "a") == first_half)
+    incomplete = replace(survey, responses=survey.responses.filter(keep))
 
-    if remove_item:
-        keep = outside | (item != "b")
-        items = items.filter(keep)
-    else:
-        first_half = pl.col("respondent_id") < 200
-        keep = outside | (item == "c") | ((item == "a") == first_half)
-
-    incomplete = Survey(survey.respondents, items, survey.responses.filter(keep))
-
-    with pytest.raises(ValueError, match=message):
+    with pytest.raises(
+        ValueError, match=r"1 Pairs Without Joint Respondents.*\(2002, 'a', 'b'\)"
+    ):
         fit_two_stage(incomplete, np.random.default_rng(0))

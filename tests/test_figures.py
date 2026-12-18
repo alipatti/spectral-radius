@@ -61,10 +61,10 @@ def test_survey_factors() -> None:
             pl.col("p05", "p50", "p95")
         ),
     )
-    axes = survey_factors({"GSS": full, "CES": binary}).draw().axes
-    assert len(axes) == 6
+    axes = survey_factors({"GSS": full, "House": binary, "Senate": binary}).draw().axes
+    assert len(axes) == 9
     assert not any(ax.texts for ax in axes)
-    assert [i for i, ax in enumerate(axes) if not ax.lines] == [3, 5]
+    assert [i for i, ax in enumerate(axes) if not ax.lines] == [3, 5, 6, 8]
 
 
 def test_copula_misfit_renders(tmp_path: Path) -> None:

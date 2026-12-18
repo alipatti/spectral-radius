@@ -31,7 +31,6 @@ class FirstStage:
     """Store Labeled Marginal Estimates, Their Walk Inputs, and Jackknife Refits."""
 
     years: np.ndarray
-    items: tuple[str, ...]
     thresholds: dict[str, ItemFit]
     kernels: tuple[KernelFit, ...]
     scales: ScaleObservations
@@ -56,21 +55,14 @@ def fit_first_stage(
     link: Link = "probit",
     correction: Correction = "iterated",
 ) -> FirstStage:
-    """Fit Balanced Item and Pair Margins and the Joint Scale Sandwich.
+    """Fit Item and Pair Margins and the Joint Scale Sandwich.
 
     Items in `free_items` keep year-specific cuts and leave their scale to the
     walk. The jackknife correction also refits the thresholds and pair
     correlations under each grouped jackknife replicate.
     """
     designs = prepare_years(survey)
-    items = tuple(survey.items["item"].unique().sort())
-    missing = [
-        (design.year, item)
-        for design in designs
-        for item in sorted(set(items).difference(design.items))
-    ]
-    if missing:
-        raise ValueError(f"{len(missing)} Missing Item-Year Keys: {missing[:5]}")
+    items = survey.items["item"]
 
     if unknown := sorted(set(free_items).difference(items)):
         raise ValueError(f"Free Items Not in Survey: {unknown}")
@@ -99,7 +91,7 @@ def fit_first_stage(
 
     years = np.array([design.year for design in designs])
     missing_pairs = [
-        (year, items[kernel.left[j]], items[kernel.right[j]])
+        (year, kernel.items[kernel.left[j]], kernel.items[kernel.right[j]])
         for year, kernel in zip(years.tolist(), kernels, strict=True)
         for j in np.flatnonzero(np.isnan(kernel.rho))
     ]
@@ -122,7 +114,6 @@ def fit_first_stage(
 
     return FirstStage(
         years,
-        items,
         thresholds,
         kernels,
         scales,

@@ -125,7 +125,15 @@ def test_kernel_correction(
 ) -> None:
     """Correct Squared Correlations Off the Unit Diagonal Under Each Correction."""
     a, b = np.triu_indices(3, 1)
-    kernel = KernelFit(a, b, RHO, FACTORS, 3, replicates, coefficients)
+    kernel = KernelFit(
+        a,
+        b,
+        RHO,
+        FACTORS,
+        ("a", "b", "c"),
+        replicates,
+        coefficients,
+    )
     corrected = kernel.corrected(correction)
     np.testing.assert_allclose(corrected[a, b], RHO**2 - bias)
     np.testing.assert_array_equal(corrected, corrected.T)

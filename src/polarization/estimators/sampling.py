@@ -1,5 +1,4 @@
 from dataclasses import dataclass
-from functools import cached_property
 
 import numpy as np
 
@@ -72,13 +71,17 @@ class KernelFit:
     right: np.ndarray
     rho: np.ndarray
     influences: np.ndarray
-    n_items: int
+    items: tuple[str, ...]
     replicates: np.ndarray
     """Pair correlations refit under each jackknife replicate, if any."""
     coefficients: np.ndarray | None
     """Jackknife bias coefficients, None under other corrections."""
 
-    @cached_property
+    @property
+    def n_items(self) -> int:
+        return len(self.items)
+
+    @property
     def variance(self) -> np.ndarray:
         return variance(self.influences)
 
@@ -121,14 +124,22 @@ def fit_year_kernel(
     fits: dict[str, ItemFit],
 ) -> KernelFit:
     """Estimate and Linearize the Annual Upper Triangle."""
-    items = cluster.items
-    first, second = np.triu_indices(len(items), 1)
+    items = tuple(cluster.items)
+    first, second = (index.astype(np.int32) for index in np.triu_indices(len(items), 1))
 
     # skip the cuts-by-pairs sensitivity matrix when there are no sampling rows
     if cluster.n_clusters == 0:
         rho = pair_correlations(cluster, fits)
         empty = np.empty((0, len(rho)))
-        return KernelFit(first, second, rho, empty, len(items), empty, None)
+        return KernelFit(
+            first,
+            second,
+            rho,
+            empty,
+            items,
+            empty,
+            None,
+        )
 
     pairs, estimates, cell, da, db = fitted_pairs(cluster, fits, first, second)
     rho = np.full(len(first), np.nan)
@@ -155,7 +166,7 @@ def fit_year_kernel(
         second,
         rho,
         projection.rows(totals, sensitivity),
-        len(items),
+        items,
         np.empty((0, len(rho))),
         None,
     )
@@ -198,4 +209,10 @@ def sampling_covariance(
         for k, dtype in enumerate((int, int, float))
     )
     factors = np.array([row[3] for row in observations]).reshape(len(values), n)
-    return ScaleObservations(values, t, j, factors @ factors.T), cuts
+    return ScaleObservations(
+        values,
+        t,
+        j,
+        factors @ factors.T,
+        common_items=all(len(fit.years) == len(years) for fit in fits.values()),
+    ), cuts

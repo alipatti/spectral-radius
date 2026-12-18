@@ -1,4 +1,4 @@
-"""Load One Chamber of One Congress From Voteview.
+"""Load One Chamber Across Congresses From Voteview.
 
 Treat the participating members as a census of the chamber.
 Use Voteview's Congress-wide rollnumber, which differs from the clerk's
@@ -7,6 +7,7 @@ See https://voteview.com/articles/data_help_votes and the companion
 data_help_rollcalls, data_help_members, and data_help_parties codebooks.
 """
 
+from collections.abc import Iterable
 from pathlib import Path
 from typing import Literal
 
@@ -27,8 +28,19 @@ def _verify(path: Path) -> None:
 
 def load(
     chamber: Chamber,
-    congress: int,
+    congresses: Iterable[int],
     cache_dir: Path = Path("data/voteview"),
+) -> Survey:
+    """Stack the Chamber's Contested Rolls by Opening Year."""
+    return Survey.stack(
+        [_congress(chamber, number, cache_dir) for number in congresses]
+    )
+
+
+def _congress(
+    chamber: Chamber,
+    congress: int,
+    cache_dir: Path,
 ) -> Survey:
     """Load Contested Rolls With Unit Weight per Participating Member."""
     if chamber not in ("House", "Senate") or congress < 1:

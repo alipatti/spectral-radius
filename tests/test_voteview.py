@@ -39,7 +39,7 @@ def chamber(request: pytest.FixtureRequest, tmp_path: Path) -> Chamber:
 
 def test_actual_votes(chamber: Chamber, tmp_path: Path) -> None:
     """Keep Only Members Who Cast a Yea or Nay on a Contested Roll."""
-    survey = load(chamber, 118, cache_dir=tmp_path)
+    survey = load(chamber, [118], cache_dir=tmp_path)
     assert survey.census
     prefix = f"{chamber[0]}118"
     assert survey.items["item"].to_list() == [f"{prefix}_1", f"{prefix}_3"]
@@ -61,6 +61,28 @@ def test_actual_votes(chamber: Chamber, tmp_path: Path) -> None:
         "Other",
         None,
     ]
+
+
+def test_congresses(chamber: Chamber, tmp_path: Path) -> None:
+    """Keep Separate Rolls for the Same Members in Two Congresses."""
+    for path in tmp_path.glob("*118_*.csv"):
+        path.with_name(path.name.replace("118", "117")).write_text(
+            path.read_text().replace("118,", "117,")
+        )
+
+    survey = load(chamber, range(117, 119), tmp_path)
+    assert survey.census
+    assert survey.items.select("year", "item").rows() == [
+        (year, f"{chamber[0]}{congress}_{roll}")
+        for year, congress in [(2021, 117), (2023, 118)]
+        for roll in (1, 3)
+    ]
+    assert (
+        survey.responses.height
+        == survey.respondents.height
+        == survey.groups.height
+        == 10
+    )
 
 
 @pytest.mark.slow
@@ -89,7 +111,7 @@ def test_cached_congress(
     ):
         pytest.skip("Voteview Files Are Not Cached")
 
-    survey = load(chamber, 118)
+    survey = load(chamber, [118])
     assert survey.respondents.height == members
     assert survey.items.height == items
     assert survey.responses.height == responses

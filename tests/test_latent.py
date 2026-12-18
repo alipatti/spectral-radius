@@ -100,7 +100,10 @@ def test_group_means_follow_item_order(
 ) -> None:
     """Scale the Included Groups' Means Into Base-Year Units in the Given Order."""
     fit = year_groups
-    positions = [first_stage.items.index(item) for item in PAIR]
+    positions = [
+        first_stage.kernels[first_stage.years.tolist().index(YEAR)].items.index(item)
+        for item in PAIR
+    ]
     expected = fit.means[fit.included][:, positions] * latent.scales(YEAR, PAIR)
     result = latent.groups(YEAR, PAIR, "party")
     assert result.labels == tuple(np.array(fit.groups)[fit.included])
@@ -115,7 +118,7 @@ def test_uncorrected_between_is_plug_in(
     """Leave the Plug-In Between Covariance Unchanged Without a Correction."""
     between = _between(replace(first_stage, correction="none"), groups)
     plug_in = year_groups.between(year_groups.shares, year_groups.means)
-    items = first_stage.items
+    items = first_stage.kernels[first_stage.years.tolist().index(YEAR)].items
 
     for (a, b), value in between.items():
         assert value == pytest.approx(plug_in[items.index(a), items.index(b)])
@@ -132,7 +135,10 @@ def test_corrected_between_removes_noise(
     weights = np.where(fit.included, fit.shares, 0)
     noise = weights @ np.einsum("gjgj->gj", fit.covariance)
     expected = np.diag(fit.between(fit.shares, fit.means)) - noise
-    result = [between[item, item] for item in first_stage.items]
+    result = [
+        between[item, item]
+        for item in first_stage.kernels[first_stage.years.tolist().index(YEAR)].items
+    ]
     np.testing.assert_allclose(result, expected, rtol=0.1)
 
 
